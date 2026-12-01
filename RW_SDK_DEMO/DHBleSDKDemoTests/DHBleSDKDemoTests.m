@@ -7,10 +7,145 @@
 
 #import <XCTest/XCTest.h>
 #import <DHBleSDK/DHBleSDK.h>
+#import "../DHBleSDKDemo/Utils/DHProgressHUD.h"
 #import "../DHBleSDKDemo/Controllers/RWActigraphyController.h"
 #import "../DHBleSDKDemo/Controllers/RWHealthHomeController.h"
 #import "../DHBleSDKDemo/Managers/DHBluetoothManager.h"
 #import "../DHBleSDKDemo/Controllers/NewHomeController.h"
+
+@interface NewHomeController (RriDemoTests)
+- (void)rebuildVisibleFunctionIndexes;
+- (void)showRriRawDataActionsFromSourceView:(UIView *)sourceView;
+- (void)controlRriRaw:(UInt8)outputType;
+- (void)getRriRawHistory;
+- (NSString *)rriHistoryText:(NSArray<NSDictionary *> *)records;
+- (void)sensorRawStopNotification:(NSNotification *)note;
+- (void)requestRriHistory:(void(^)(int, id))completion dataBlock:(void(^)(int, int, id))dataBlock;
+- (void)updateDetailText:(NSString *)text section:(NSInteger)section sourceRow:(NSInteger)row;
+@end
+
+@interface RWRriDemoCapture : NewHomeController
+@property (nonatomic, strong) UIViewController *capturedAlert;
+@property (nonatomic, copy) NSString *capturedDetail;
+@property (nonatomic, assign) NSInteger capturedRow;
+@property (nonatomic, copy) void(^historyCompletion)(int, id);
+@property (nonatomic, copy) void(^historyData)(int, int, id);
+@end
+@implementation RWRriDemoCapture
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void(^)(void))completion {
+    self.capturedAlert = controller;
+    if (completion) completion();
+}
+- (void)updateDetailText:(NSString *)text section:(NSInteger)section sourceRow:(NSInteger)row {
+    self.capturedDetail = text; self.capturedRow = row;
+}
+- (void)requestRriHistory:(void(^)(int, id))completion dataBlock:(void(^)(int, int, id))dataBlock {
+    self.historyCompletion = completion; self.historyData = dataBlock;
+}
+@end
+
+@interface RWRriDemoTests : XCTestCase
+@property (nonatomic, strong) DeviceFuncV2Model *savedMenu;
+@end
+@implementation RWRriDemoTests
+- (void)setUp {
+    [super setUp];
+    self.savedMenu = [DHBluetoothManager shareInstance].deviceFuncV2Model;
+    [DHBluetoothManager shareInstance].deviceFuncV2Model = [DeviceFuncV2Model new];
+}
+- (void)tearDown {
+    [DHBluetoothManager shareInstance].deviceFuncV2Model = self.savedMenu;
+    [super tearDown];
+}
+- (void)drainMainQueue {
+    XCTestExpectation *done = [self expectationWithDescription:@"RRI UI update"];
+    dispatch_async(dispatch_get_main_queue(), ^{ [done fulfill]; });
+    [self waitForExpectations:@[done] timeout:2];
+}
+- (NSDictionary *)rriRecord {
+    return @{@"sensorType": @5, @"sequence": @65535, @"count": @3,
+             @"timestamp": @1795075200, @"rriDataList": @[@800, @1000, @4294967295ULL]};
+}
+- (void)testRriEntryUsesItsOwnCapabilityWithoutChangingPpgEntry {
+    NewHomeController *page = [NewHomeController new];
+    DeviceFuncV2Model *menu = [DHBluetoothManager shareInstance].deviceFuncV2Model;
+    for (NSUInteger bits = 0; bits < 4; bits++) {
+        menu.isSupportSensorRawPPG = (bits & 1) != 0;
+        menu.isSupportSensorRawRRI = (bits & 2) != 0;
+        [page rebuildVisibleFunctionIndexes];
+        NSArray *rows = [page valueForKey:@"visibleHealthIndexes"];
+        XCTAssertEqual([rows containsObject:@22], menu.isSupportSensorRawPPG);
+        XCTAssertEqual([rows containsObject:@28], menu.isSupportSensorRawRRI);
+    }
+    [DHBluetoothManager shareInstance].deviceFuncV2Model = nil;
+    [page rebuildVisibleFunctionIndexes];
+    XCTAssertFalse([[page valueForKey:@"visibleHealthIndexes"] containsObject:@28]);
+}
+- (void)testRriActionsContainStartStopAndHistory {
+    [DHBluetoothManager shareInstance].deviceFuncV2Model.isSupportSensorRawRRI = YES;
+    RWRriDemoCapture *page = [RWRriDemoCapture new];
+    [page showRriRawDataActionsFromSourceView:[UIView new]];
+    UIAlertController *alert = (UIAlertController *)page.capturedAlert;
+    XCTAssertEqual(alert.actions.count, 4u);
+    XCTAssertTrue([alert.title containsString:@"RRI"]);
+}
+- (void)testUnsupportedRriDoesNotRequestHistoryOrPresentActions {
+    RWRriDemoCapture *page = [RWRriDemoCapture new];
+    [page getRriRawHistory];
+    XCTAssertNil(page.historyCompletion);
+    XCTAssertNil(page.historyData);
+    [page showRriRawDataActionsFromSourceView:[UIView new]];
+    XCTAssertNil(page.capturedAlert);
+}
+- (void)testHistoryShowsUnsignedValuesTimestampAndActualSampleCountOnlyAfterCompletion {
+    [DHBluetoothManager shareInstance].deviceFuncV2Model.isSupportSensorRawRRI = YES;
+    RWRriDemoCapture *page = [RWRriDemoCapture new];
+    [page getRriRawHistory];
+    page.historyData(0, 100, @[@{@"sensorType": @1, @"ppgData": @[@7]}, [self rriRecord]]);
+    XCTAssertNil(page.capturedAlert);
+    page.historyCompletion(0, nil);
+    [self drainMainQueue];
+    XCTAssertEqual(page.capturedRow, 28);
+    XCTAssertTrue([page.capturedDetail containsString:@"1"]);
+    XCTAssertTrue([page.capturedDetail containsString:@"3"]);
+    NSString *text = [(UIAlertController *)page.capturedAlert message];
+    XCTAssertTrue([text containsString:@"[800, 1000, 4294967295] ms"]);
+    XCTAssertTrue([text containsString:@"seq=65535"]);
+    XCTAssertTrue([text containsString:@"2026-11-"]);
+}
+- (void)testHistoryFailureDoesNotShowSuccessAndEmptyHistoryIsNormal {
+    [DHBluetoothManager shareInstance].deviceFuncV2Model.isSupportSensorRawRRI = YES;
+    RWRriDemoCapture *page = [RWRriDemoCapture new];
+    [page getRriRawHistory];
+    page.historyData(4, 100, nil);
+    page.historyCompletion(4, nil);
+    [self drainMainQueue];
+    XCTAssertNil(page.capturedAlert);
+    XCTAssertTrue([page.capturedDetail containsString:@"4"]);
+    [page getRriRawHistory];
+    page.historyData(0, 100, @[]);
+    page.historyCompletion(0, nil);
+    [self drainMainQueue];
+    XCTAssertTrue([page.capturedDetail containsString:@"0"]);
+    XCTAssertTrue([(UIAlertController *)page.capturedAlert message].length > 0);
+}
+- (void)testStopReasonsUpdateRriCellWithoutChangingSleepOrPpgRouting {
+    RWRriDemoCapture *page = [RWRriDemoCapture new];
+    [page setValue:@16 forKey:@"sensorRawControlType"];
+    for (NSNumber *reason in @[@1, @2, @(SendState_NotWorn)]) {
+        [page sensorRawStopNotification:[NSNotification notificationWithName:BluetoothNotificationHealthRingSenorStopChange
+            object:nil userInfo:@{@"reason": reason}]];
+        XCTAssertEqual(page.capturedRow, 28);
+        XCTAssertTrue(page.capturedDetail.length > 0);
+    }
+    XCTAssertTrue([page.capturedDetail containsString:@"未佩戴"] || [page.capturedDetail containsString:@"not worn"]);
+    [page setValue:@2 forKey:@"sensorRawControlType"];
+    [page sensorRawStopNotification:[NSNotification notificationWithName:BluetoothNotificationHealthRingSenorStopChange
+        object:nil userInfo:@{@"reason": @2}]];
+    XCTAssertEqual(page.capturedRow, 22);
+    [self drainMainQueue];
+}
+@end
 
 @interface NewHomeController (BatteryDisplayTests)
 - (void)protocolPushNotification:(NSNotification *)note;
@@ -200,6 +335,7 @@
     DeviceFuncV2Model *saved = bluetooth.deviceFuncV2Model;
     @try {
         DeviceFuncV2Model *menu = [[DeviceFuncV2Model alloc] init];
+        menu.isDataTypeActivity = YES;
         bluetooth.deviceFuncV2Model = menu;
         RWHealthHomeController *home = [[RWHealthHomeController alloc] init];
         [home loadViewIfNeeded];
@@ -239,6 +375,31 @@
 @end
 
 @implementation DHBleSDKDemoTests
+
+- (void)testHUDDismissesEvenWhenItsWindowIsNoLongerKey {
+    [DHProgressHUD showStatus:@"Syncing"];
+    UIView *hud = nil;
+    for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        for (UIView *view in scene.keyWindow.subviews) {
+            if ([view isKindOfClass:NSClassFromString(@"MBProgressHUD")]) hud = view;
+        }
+    }
+    UIWindow *original = hud.window;
+    XCTAssertNotNil(original);
+    if (!original) return;
+    UIWindow *other = [[UIWindow alloc] initWithWindowScene:original.windowScene];
+    other.rootViewController = [UIViewController new];
+    @try {
+        [other makeKeyAndVisible];
+        XCTAssertFalse(original.isKeyWindow);
+        [DHProgressHUD dismiss];
+        [self expectationForPredicate:[NSPredicate predicateWithFormat:@"superview == nil"] evaluatedWithObject:hud handler:nil];
+        [self waitForExpectationsWithTimeout:3 handler:nil];
+    } @finally {
+        other.hidden = YES;
+        [original makeKeyWindow];
+    }
+}
 
 - (void)testScanAppearanceDisplaysSizeAndSupportsWrappingAndCellReuse {
     Class cellClass = NSClassFromString(@"RWScanDeviceCell");

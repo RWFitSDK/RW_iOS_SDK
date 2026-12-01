@@ -22,6 +22,7 @@
 // userInfo: ringMeasure (1 started / 0 ended), dataType; on completion, code is SendStateCode.
 #define BluetoothNotificationHealthRingMeasureStateChange @"BluetoothNotificationHealthRingMeasureStateChange"
 
+// userInfo: reason，1=App主动停止，2=采集完成，9=未佩戴；启动/关闭成功应答不发送此通知。
 #define BluetoothNotificationHealthRingSenorStopChange @"BluetoothNotificationHealthRingSenorStopChange"
 
 //开始寻找手机通知
@@ -68,7 +69,7 @@ typedef enum : NSUInteger {
     SendState_Failed,
     SendState_DuplicateSend, //重复发送
     SendState_NotSupport, //不支持
-    SendState_NotWorn, //检测结束，设备未佩戴 / Measurement ended: device not worn
+    SendState_NotWorn = 9, //检测结束，设备未佩戴 / Measurement ended: device not worn
     SendState_Max
 } SendStateCode;
 

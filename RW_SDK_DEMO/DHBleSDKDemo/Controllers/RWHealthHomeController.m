@@ -281,6 +281,10 @@ static UIColor *RWHealthColor(NSString *hex)
 
 - (void)syncHealthData
 {
+    if ([DHBluetoothManager shareInstance].deviceFuncV2Model.isSupportGratitudeBand) {
+        [self.refreshControl endRefreshing];
+        return;
+    }
     if (![DHBleCentralManager isConnected]) {
         [self.refreshControl endRefreshing];
         SHOWHUD(NSLocalizedString(@"rw_connect_first", nil))

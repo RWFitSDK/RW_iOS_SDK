@@ -288,6 +288,7 @@ DeviceFuncV2Model类属性定义:
 | isSupportSensorRawPPGRed    | 是否支持获取PPG Red原始数据 |
 | isSupportSensorRawIR        | 是否支持获取IR红外原始数据  |
 | isSupportSensorRawSleep     | 是否支持睡眠实时数据       |
+| isSupportSensorRawRRI       | 是否支持RRI原始数据采集与历史获取（5.2.5） |
 | isSupportFallDetect         | 是否支持跌落提醒           |
 | isSupportRecording          | 是否支持录音功能           |
 | isSupportDevicePasswordAuth | 是否支持设备密码认证       |
@@ -305,6 +306,7 @@ DeviceFuncV2Model类属性定义:
 | isSupportDeviceBodyColor | 是否支持设备外观颜色设置与获取（3.2.1.36） |
 | isSupportVibrationSwitch | 是否支持震动总开关设置与获取（3.2.1.37） |
 | isSupportDeviceSize | 是否支持设备尺寸设置与获取（3.2.1.38） |
+| isSupportSensorRawPPGTimestamp | 是否支持返回 PPG 历史数据的采集开始时间（5.2.5.1） |
 
 ##### 3.1.8 使用外部 CBCentralManager 搜索并由 SDK 连接
 
@@ -1862,7 +1864,7 @@ if (supportMenu.isSupportDeviceSize) {
 | ------------ | ---- |
 | ringMeasure | `0` 表示检测结束，`1` 表示开始；原有用法不变 |
 | dataType | 检测类型，与 `controlOpen` 的 `dataType` 参数一致 |
-| code | 检测结束原因：`SendState_OK` 正常结束，`SendState_NotWorn` 未佩戴，其他非0值表示异常 |
+| code | 检测结束原因：`SendState_OK` 正常结束，`SendState_NotWorn`（`9`）未佩戴，其他非0值表示异常 |
 
 未佩戴时，设备会结束检测并通过上述状态通知告知 App，无需再次发送停止指令。
 
@@ -1936,7 +1938,7 @@ if (supportMenu.isSupportDeviceSize) {
 | type | `1` 开始；`0` 停止 |
 | startedBlock | 设备已确认开始检测 |
 | dataBlock(results) | 一次返回本次上报的全部检测项目，数组中每项为一个 NSDictionary，字段见下表 |
-| finishedBlock(code) | 整轮检测结束或失败：`SendState_OK`（`0`）正常结束；`SendState_NotWorn` 未佩戴，需佩戴后重试；其他非0值表示失败 |
+| finishedBlock(code) | 整轮检测结束或失败：`SendState_OK`（`0`）正常结束；`SendState_NotWorn`（`9`）未佩戴，需佩戴后重试；其他非0值表示失败 |
 
 结果字段说明：
 
@@ -2915,17 +2917,41 @@ id observer = [[NSNotificationCenter defaultCenter]
 | 数据 | 获取方式 | 说明 |
 | ---- | -------- | ---- |
 | PPG/ACC/PPG Red/IR原始数据 | 历史获取 | APP控制设备开始/停止采集, 采集完成后主动同步历史数据 |
+| RRI原始数据 | 历史获取 | APP控制设备开始/停止采集；每组1～64个RRI值，单位毫秒 |
 | 睡眠状态数据 | 实时推送 | 设备在睡眠过程中自动推送, APP只需监听通知 |
 
 > [!IMPORTANT]
 >
-> PPG/ACC/PPG Red/IR原始数据不支持实时推送, 仅支持历史方式获取; 睡眠状态数据只使用实时推送, 不通过历史原始数据接口获取.
+> PPG/ACC/PPG Red/IR/RRI原始数据不支持实时推送, 仅支持历史方式获取; 睡眠状态数据只使用实时推送, 不通过历史原始数据接口获取.
 >
-> 设备只保存最近一次约1分钟的PPG原始数据, 无论由定时监测还是手动测量触发, 下一次采集都可能覆盖尚未同步的数据. 每次采集完成后, 设备会通过 `BluetoothNotificationHealthRingSenorStopChange` 发出停止通知; 收到通知后应及时调用 `ringGetHistorySensorRaw` 同步并持久化数据.
->
-> 配置表属性: `isSupportSensorRawPPG` (PPG), `isSupportSensorRawACC` (ACC), `isSupportSensorRawPPGRed` (PPG Red), `isSupportSensorRawIR` (IR), `isSupportSensorRawSleep` (睡眠实时数据).
+> 设备只保留最近一次 PPG 采集的数据（约 1 分钟）。下次定时或手动采集可能覆盖未读取的数据。收到 `BluetoothNotificationHealthRingSenorStopChange` 停止通知后，请及时调用 `ringGetHistorySensorRaw:dataBlock:`。如需保存，由 App 保存 `dataBlock` 返回的记录。
 
-PPG/ACC/PPG Red/IR历史采集的 `sensorType` 合法组合:
+| 功能配置表属性 | 为 `YES` 时支持的功能 |
+| --- | --- |
+| `isSupportSensorRawPPG` | 绿光 PPG 采集与历史读取 |
+| `isSupportSensorRawACC` | 加速度（ACC）采集与历史读取 |
+| `isSupportSensorRawPPGRed` | 红光 PPG 采集与历史读取 |
+| `isSupportSensorRawIR` | 红外（IR）采集与历史读取 |
+| `isSupportSensorRawSleep` | 睡眠状态实时推送 |
+| `isSupportSensorRawRRI` | RRI 采集与历史读取 |
+| `isSupportSensorRawPPGTimestamp` | PPG（绿光、红光、IR）历史数据返回采集开始时间；同一次采集的各组时间戳相同。为 `NO` 时仍可读取设备支持的 PPG 数据，但不带时间戳。 |
+
+##### 5.2.5.0 启动与停止传感器原始数据采集
+
+> 本接口用于控制PPG/ACC/PPG Red/IR/RRI历史原始数据采集, 睡眠实时数据无需调用此接口.
+
+方法说明:
+
+`+(void)ringControlSensorRaw:(UInt8)outputType type:(UInt8)sensorType block:(void(^)(int code, id data))block`
+
+参数说明:
+
+| 参数       | 类型  | 说明         | 值                                    |
+| ---------- | ----- | ------------ | ------------------------------------- |
+| outputType | UInt8 | 输出控制类型 | 1: 开启Sensor输出<br>2: 关闭Sensor输出 |
+| sensorType | UInt8 | 传感器类型 | 见下表 |
+
+`sensorType` 取值：
 
 | 值   | 含义              | 说明                    |
 | ---- | ----------------- | ----------------------- |
@@ -2938,122 +2964,83 @@ PPG/ACC/PPG Red/IR历史采集的 `sensorType` 合法组合:
 | 11   | 绿光 + ACC + 红外 | 绿光、ACC与红外同时输出 |
 | 12   | 红光 + 红外       | 红光与红外同时输出      |
 | 13   | 红光 + ACC + 红外 | 红光、ACC与红外同时输出 |
+| 16   | RRI              | 仅RRI                   |
 
-> **规则: 绿光与红光不能共存; 红外不能单独启动,必须与绿光或红光组合使用.**
+> **规则: 绿光与红光不能共存; 红外不能单独启动,必须与绿光或红光组合使用；RRI只能单独启动，不能与其它传感器组合。**
 >
-> **注意:** 控制接口的 `sensorType` 是传感器按位组合值, 返回字典的 `sensorType` 是数据类型, 两者编号定义不同. 例如控制 `sensorType=1` 表示开启ACC, 而历史数据 `sensorType=1` 表示PPG; 控制 `sensorType=5` 表示红光+ACC, 而睡眠实时数据 `sensorType=5` 表示睡眠状态.
+> **注意:** 控制接口的 `sensorType` 与返回数据的类型编号不同。例如控制 `sensorType=1` 表示ACC，历史数据 `sensorType=1` 表示PPG；RRI控制值为 `16`，历史数据类型为 `5`。睡眠实时通知中的 `sensorType=5` 仍表示睡眠状态，与RRI历史数据分别接收。
 
+**采集停止原因与指令结果**
 
-##### 5.2.5.0 PPG定时监测
+| 回调或通知 | 说明 |
+| --- | --- |
+| `BluetoothNotificationHealthRingSenorStopChange` | `userInfo[@"reason"]`：<br>`1`：App 主动停止<br>`2`：采集完成<br>`9`：未佩戴（`SendState_NotWorn`） |
+| `block(code, data)` | `code == 0` 表示启动或停止指令成功，非 0 表示失败。 |
 
-> PPG定时监测设置, 类似心率/HRV定时监测;
->
-> 配置表属性: `isSupportPPGMonitoring`
-
-> 推荐监测间隔：30或60分钟。
-
-方法说明:
-
-`+(void)setPPGMode:(DHHrvModeSetModel *)model block:(void(^)(int code, id data))block`
-
-`+(void)getPPGMode:(void(^)(int code, id data))block`
-
-参数说明:
-
-| 参数  | 类型              | 说明 | 值                                                           |
-| ----- | ----------------- | ---- | ------------------------------------------------------------ |
-| model | DHHrvModeSetModel | 类   | isOpen: true开/false关<br>interval: 监测间隔，单位分钟，推荐30或60分钟<br>startHour: 0 固定<br>startMinute: 0 固定<br>endHour: 23 固定<br>endMinute: 59 固定 |
-
-调用示例:
+调用示例（页面初始化时先调用一次 `registerSensorStopObserver`，再按需启动采集）：
 
 ```objective-c
-//设置PPG监听
-DHHrvModeSetModel *tModeSetModel = [[DHHrvModeSetModel alloc] init];
-tModeSetModel.isOpen = YES;
-tModeSetModel.startHour = 00;
-tModeSetModel.startMinute = 00;
-tModeSetModel.endHour = 23;
-tModeSetModel.endMinute = 59;
-tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
-[DHBleCommand setPPGMode:tModeSetModel block:^(int code, id  _Nonnull data) {
-    if (code == 0){ NSLog(@"setPPGMode OK"); }
-}];
-
-//获取PPG监听
-[DHBleCommand getPPGMode:^(int code, id  _Nonnull data) {
-    if (code == 0){
-        DHHrvModeSetModel *model = data;
-        NSLog(@"getPPGMode OK 开关 %d", model.isOpen);
-    }
-}];
-```
-
-
-##### 5.2.5.1 启动与关闭传感器原始数据
-
-> 本接口仅用于控制PPG/ACC/PPG Red/IR历史原始数据采集, 睡眠实时数据无需调用此接口.
->
-> block 回调 code==0 表示启动/关闭成功;
->
-> 设备也可能主动停止传感器, 通过 `BluetoothNotificationHealthRingSenorStopChange` 通知.
-
-方法说明: 
-
-`+(void)ringControlSensorRaw:(UInt8)outputType type:(UInt8)sensorType block:(void(^)(int code, id data))block`
-
-参数说明:
-
-| 参数       | 类型  | 说明         | 值                                    |
-| ---------- | ----- | ------------ | ------------------------------------- |
-| outputType | UInt8 | 输出控制类型 | 1: 开启Sensor输出<br>2: 关闭Sensor输出 |
-| sensorType | UInt8 | 传感器类型(按位组合) | 见上方合法组合表 |
-
-调用示例:
-
-```objective-c
-//监听设备主动停止传感器
-[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sensorStopChange:) name:BluetoothNotificationHealthRingSenorStopChange object:nil];
-
-- (void)sensorStopChange:(NSNotification *)ntf {
-    NSLog(@"设备主动停止传感器");
+- (void)registerSensorStopObserver {
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sensorStopChange:)
+                                                 name:BluetoothNotificationHealthRingSenorStopChange object:nil];
 }
 
-//开启PPG+ACC原始数据输出 (sensorType=3)
-[DHBleCommand ringControlSensorRaw:1 type:3 block:^(int code, id data) {}];
+- (void)startPpgAndAccCollection {
+    [DHBleCommand ringControlSensorRaw:1 type:3 block:^(int code, id data) {}];
+}
 
-//关闭PPG+ACC原始数据输出
-[DHBleCommand ringControlSensorRaw:2 type:3 block:^(int code, id data) {}];
+- (void)sensorStopChange:(NSNotification *)notification {
+    NSLog(@"采集已停止, reason=%@", notification.userInfo[@"reason"]);
+}
 
-// 页面销毁或不再监听时移除
+// 需要主动停止时调用：[DHBleCommand ringControlSensorRaw:2 type:3 block:^(int code, id data) {}];
+```
+
+单独采集 RRI（与上例二选一）：
+
+```objective-c
+if (deviceFuncV2Model.isSupportSensorRawRRI) { // 连接后获取的功能表
+    [DHBleCommand ringControlSensorRaw:1 type:16 block:^(int code, id data) {
+        NSLog(@"RRI start code=%d", code);
+    }];
+}
+// [DHBleCommand ringControlSensorRaw:2 type:16 block:^(int code, id data) {}];
+
+```
+
+页面不再监听时移除通知：
+
+```objective-c
 [[NSNotificationCenter defaultCenter] removeObserver:self
                                                 name:BluetoothNotificationHealthRingSenorStopChange
                                               object:nil];
 ```
 
+##### 5.2.5.1 历史原始数据获取
 
-##### 5.2.5.2 历史原始数据获取
-
-> PPG/ACC/PPG Red/IR原始数据仅支持历史方式获取. 设备先采集并保存数据, APP后续通过 `ringGetHistorySensorRaw` 主动同步获取;
+> PPG/ACC/PPG Red/IR/RRI原始数据仅支持历史方式获取. 设备先采集并保存数据, APP后续通过 `ringGetHistorySensorRaw` 主动同步获取;
 >
-> 数据通过 `dataBlock` 回调返回, `block` 的 `code==0` 表示同步完成.
+> 数据通过 `dataBlock` 回调返回，空数组表示暂无数据；`block` 的 `code==0` 表示同步完成，非0表示失败。同步成功后设备会清除已同步的数据，请保存所需结果。
 
 方法说明:
 
 `+(void)ringGetHistorySensorRaw:(void(^)(int code, id data))block dataBlock:(void(^)(int code, int progress, id data))dataBlock`
 
-`dataBlock` 返回 `NSArray<NSDictionary *>`, 每个字典表示一个传感器数据包:
+`dataBlock` 返回 `NSArray<NSDictionary *>`, 每个字典表示一组数据:
 
 | 字段 | 类型 | 说明 |
 | ---- | ---- | ---- |
-| sensorType | NSNumber | 数据类型: 1=PPG, 2=ACC, 3=PPG Red, 4=IR |
-| sequence | NSNumber | 数据包序号, 从1开始, 每返回一个数据包递增一次; 同时开启多个传感器时共用同一序号 |
-| count | NSNumber | 当前数据包的采样点数 |
+| sensorType | NSNumber | 数据类型: 1=PPG, 2=ACC, 3=PPG Red, 4=IR, 5=RRI |
+| sequence | NSNumber | 数据组序号，从 1 开始，各传感器共用同一递增序列 |
+| count | NSNumber | 本组采样点数，不含时间戳 |
 | ppgData | NSArray&lt;NSNumber *&gt; | PPG数据, 每项为int32; 仅sensorType=1时存在 |
 | accData | NSArray&lt;NSDictionary *&gt; | ACC数据, 每项包含x、y、z三个int16值; 仅sensorType=2时存在 |
 | ppgRedData | NSArray&lt;NSNumber *&gt; | PPG Red数据, 每项为int32; 仅sensorType=3时存在 |
 | irData | NSArray&lt;NSNumber *&gt; | IR数据, 每项为int32; 仅sensorType=4时存在 |
+| timestamp | NSNumber | Unix 时间戳（秒）：PPG 为本次采集开始时间，RRI 为本组起始时间；旧格式 PPG 和 ACC 不含此字段。 |
+| rriDataList | NSArray&lt;NSNumber *&gt; | RRI毫秒值列表，每项为UInt32无符号整数；每组1～64项，不足64项时返回实际数量；仅sensorType=5时存在 |
 
-> `dataBlock` 只回调一次并传入完整结果数组, `progress` 固定为100. 原始采样点不包含独立时间戳.
+> 读取成功时，`dataBlock` 一次返回完整数组，`progress` 为 `100`；同步结果以完成回调 `block` 为准。
 
 调用示例:
 
@@ -3065,12 +3052,13 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
         NSArray *resultArray = data;
         for (NSDictionary *info in resultArray) {
             NSLog(@"sensorType=%@ seq=%@ count=%@", info[@"sensorType"], info[@"sequence"], info[@"count"]);
+            if (info[@"timestamp"]) NSLog(@"Group start (Unix seconds): %@", info[@"timestamp"]);
         }
     }
 }];
 ```
 
-##### 5.2.5.3 睡眠状态实时推送
+##### 5.2.5.2 睡眠状态实时推送
 
 > 睡眠状态数据只支持实时推送. 无需调用 `ringControlSensorRaw` 启动或关闭; 设备支持此功能时, 会在睡眠过程中自动推送.
 >
@@ -3090,16 +3078,9 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
 | timestamp | NSNumber | Unix时间戳, 单位秒 |
 | mode | NSNumber | 睡眠模式 |
 
-睡眠模式:
-
-| 值 | 说明 |
-| -- | ---- |
-| 17 | 睡眠开始 |
-| 34 | 睡眠结束 |
-| 1 | 深睡 |
-| 2 | 浅睡 |
-| 3 | 清醒 |
-| 4 | REM |
+| 字段 | 取值说明 |
+| --- | --- |
+| 睡眠模式 | `17`：睡眠开始<br>`34`：睡眠结束<br>`1`：深睡<br>`2`：浅睡<br>`3`：清醒<br>`4`：REM |
 
 调用示例:
 
@@ -3127,7 +3108,53 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
                                               object:nil];
 ```
 
+##### 5.2.5.3 PPG定时监测
 
+> PPG定时监测设置, 类似心率/HRV定时监测;
+>
+> 配置表属性: `isSupportPPGMonitoring`
+
+> 推荐监测间隔：30或60分钟。
+
+方法说明:
+
+`+(void)setPPGMode:(DHHrvModeSetModel *)model block:(void(^)(int code, id data))block`
+
+`+(void)getPPGMode:(void(^)(int code, id data))block`
+
+参数说明:
+
+| 参数  | 类型              | 说明 | 值                                                           |
+| ----- | ----------------- | ---- | ------------------------------------------------------------ |
+| model | DHHrvModeSetModel | 类   | isOpen: true开/false关<br>interval: 监测间隔，单位分钟，推荐30或60分钟<br>示例按全天 00:00–23:59 设置 |
+
+调用示例:
+
+```objective-c
+//设置PPG监听
+DHHrvModeSetModel *tModeSetModel = [[DHHrvModeSetModel alloc] init];
+tModeSetModel.isOpen = YES;
+tModeSetModel.startHour = 00;
+tModeSetModel.startMinute = 00;
+tModeSetModel.endHour = 23;
+tModeSetModel.endMinute = 59;
+tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
+[DHBleCommand setPPGMode:tModeSetModel block:^(int code, id  _Nonnull data) {
+    if (code == 0){ NSLog(@"setPPGMode OK"); }
+}];
+
+```
+
+查询配置（如需回读，请在设置成功后调用）：
+
+```objective-c
+[DHBleCommand getPPGMode:^(int code, id  _Nonnull data) {
+    if (code == 0){
+        DHHrvModeSetModel *model = data;
+        NSLog(@"getPPGMode OK 开关 %d", model.isOpen);
+    }
+}];
+```
 
 ##### 5.2.5.4 PPG采样率设置与获取
 
@@ -3141,7 +3168,7 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
 
 | 参数 | 说明 |
 | ---- | ---- |
-| sampleRate | PPG采样率，单位Hz |
+| sampleRate | 设置范围 0～1000 Hz，请选择固件支持的采样率。 |
 
 设置成功时 `code=0`；查询成功时 `data` 为 `NSNumber` 采样率，单位Hz。
 
@@ -3150,7 +3177,11 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
     NSLog(@"setPpgSampleRate code=%d", code);
 }];
 
-// 设置完成后查询
+```
+
+查询采样率（如需回读，请在设置成功后调用）：
+
+```objective-c
 [DHBleCommand getPpgSampleRate:^(int code, id data) {
     if (code == 0 && [data isKindOfClass:NSNumber.class]) {
         NSLog(@"PPG sample rate=%@ Hz", data);
@@ -3159,6 +3190,12 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
 ```
 
 ## SDK修订记录
+
+**V2.0.0_261130** (2026.11.30)
+
+- 新增 RRI 采集与历史读取，功能属性为 `isSupportSensorRawRRI`；`rriDataList` 中的 RRI 值以毫秒为单位。
+- PPG 历史数据新增采集开始时间：支持 `isSupportSensorRawPPGTimestamp` 的设备通过 `timestamp` 返回绿光、红光和 IR 的采集开始时间（Unix 秒）；旧格式 PPG 数据不含此字段。
+- 统一未佩戴返回码：实时单项检测、综合检测和原始传感器采集因未佩戴而结束时，均返回 `9`（`SendState_NotWorn`）。
 
 **V2.0.0_261116** (2026.11.16)
 
@@ -3265,7 +3302,7 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
 
 **V2.0.0_20260429** (2026.04.29)
 
-- 添加PPG定时监测功能(5.2.5.0)
+- 添加PPG定时监测功能(5.2.5.3)
 
 **V2.0.0_20260428** (2026.04.28)
 
@@ -3277,7 +3314,7 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
 
 **V2.0.0_20260408** (2026.04.08)
 
-- 添加传感器原始数据历史获取功能(5.2.5.2)
+- 添加传感器原始数据历史获取功能(5.2.5.1)
 - 添加闹钟震动时长设置(3.2.1.20)
 - 修改设置睡眠模式、功能表用错问题
 - 添加触摸事件通知(3.2.1.21)

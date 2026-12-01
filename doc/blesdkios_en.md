@@ -284,6 +284,7 @@ Use `[model isMessageTypeSupported:index]` to check a message type; see 3.2.1.14
 | isSupportSensorRawPPGRed    | Does it support PPG Red raw data?                         |
 | isSupportSensorRawIR        | Does it support IR (infrared) raw data?                   |
 | isSupportSensorRawSleep     | Does it support sleep real-time data?                     |
+| isSupportSensorRawRRI       | Supports RRI raw data collection and history retrieval (5.2.5) |
 | isSupportFallDetect         | Does it support fall detection alert?                     |
 | isSupportRecording          | Does it support recording function?                      |
 | isSupportDevicePasswordAuth | Does it support device password authentication?          |
@@ -301,6 +302,7 @@ Use `[model isMessageTypeSupported:index]` to check a message type; see 3.2.1.14
 | isSupportDeviceBodyColor | Supports device body color settings and retrieval (3.2.1.36) |
 | isSupportVibrationSwitch | Supports master vibration switch settings and retrieval (3.2.1.37) |
 | isSupportDeviceSize | Supports device size settings and retrieval (3.2.1.38) |
+| isSupportSensorRawPPGTimestamp | Supports returning the start time of a PPG recording (5.2.5.1) |
 
 ##### 3.1.8 Use an External CBCentralManager for Scanning and Let the SDK Connect
 
@@ -1851,7 +1853,7 @@ Result notifications:
 | ------------------------ | ----------- |
 | ringMeasure | `0` means the measurement has ended, `1` means started; existing usage is unchanged |
 | dataType | Measurement type, matching the `dataType` parameter of `controlOpen` |
-| code | End reason: `SendState_OK` normal completion, `SendState_NotWorn` device not worn, other non-zero values indicate an error |
+| code | End reason: `SendState_OK` normal completion, `SendState_NotWorn` (`9`) device not worn, other non-zero values indicate an error |
 
 When the device is not worn, it ends the measurement and reports through the state notification above; no separate stop command is required.
 
@@ -1925,7 +1927,7 @@ Parameters and callbacks:
 | type | `1`: start; `0`: stop |
 | startedBlock | The device has confirmed that measurement has started |
 | dataBlock(results) | All items from one complete report, returned as an array of NSDictionary objects; fields are listed below |
-| finishedBlock(code) | The measurement session has ended or failed: `SendState_OK` (`0`) indicates normal completion; `SendState_NotWorn` means the device is not worn—put it on and try again; other non-zero values indicate failure |
+| finishedBlock(code) | The measurement session has ended or failed: `SendState_OK` (`0`) indicates normal completion; `SendState_NotWorn` (`9`) means the device is not worn—put it on and try again; other non-zero values indicate failure |
 
 Result fields:
 
@@ -2903,17 +2905,41 @@ This section covers two different data retrieval methods:
 | Data | Retrieval method | Description |
 | ---- | ---------------- | ----------- |
 | PPG/ACC/PPG Red/IR raw data | History retrieval | The APP starts and stops collection, then actively synchronizes the stored data |
+| RRI raw data | History retrieval | The APP starts and stops collection; each group contains 1–64 RRI values in milliseconds |
 | Sleep state data | Real-time push | The device automatically pushes data during sleep; the APP only needs to observe the notification |
 
 > [!IMPORTANT]
 >
-> PPG/ACC/PPG Red/IR raw data does not support real-time push and is available only through history retrieval. Sleep state data uses only real-time push and is not retrieved through the historical raw data API.
+> PPG/ACC/PPG Red/IR/RRI raw data does not support real-time push and is available only through history retrieval. Sleep state data uses only real-time push and is not retrieved through the historical raw data API.
 >
-> The device stores only the latest PPG raw-data record, containing approximately one minute of data, whether collection is triggered by scheduled monitoring or a manual measurement. A subsequent collection may overwrite data that has not yet been synchronized. When collection finishes, the device posts `BluetoothNotificationHealthRingSenorStopChange`. Call `ringGetHistorySensorRaw` promptly to synchronize and persist the data.
->
-> Function table properties: `isSupportSensorRawPPG` (PPG), `isSupportSensorRawACC` (ACC), `isSupportSensorRawPPGRed` (PPG Red), `isSupportSensorRawIR` (IR), and `isSupportSensorRawSleep` (sleep real-time data).
+> The device keeps only the latest raw PPG recording (about one minute). The next scheduled or manual recording may overwrite unread data. When `BluetoothNotificationHealthRingSenorStopChange` reports a stop, call `ringGetHistorySensorRaw:dataBlock:` promptly and save the records from `dataBlock` if needed.
 
-Valid `sensorType` combinations for PPG/ACC/PPG Red/IR historical collection:
+| Function table property | Feature supported when `YES` |
+| --- | --- |
+| `isSupportSensorRawPPG` | Collect and read stored green PPG samples |
+| `isSupportSensorRawACC` | Collect and read stored accelerometer (ACC) samples |
+| `isSupportSensorRawPPGRed` | Collect and read stored red PPG samples |
+| `isSupportSensorRawIR` | Collect and read stored infrared (IR) samples |
+| `isSupportSensorRawSleep` | Receive real-time sleep state updates |
+| `isSupportSensorRawRRI` | Collect and read stored RRI samples |
+| `isSupportSensorRawPPGTimestamp` | PPG history (green, red, or IR) includes the recording start time, shared by all groups from that recording. If `NO`, supported PPG data remains available without timestamps. |
+
+##### 5.2.5.0 Start and Stop Raw Sensor Data Collection
+
+> This API controls PPG/ACC/PPG Red/IR/RRI historical raw data collection. It is not required for sleep real-time data.
+
+Method Description:
+
+`+(void)ringControlSensorRaw:(UInt8)outputType type:(UInt8)sensorType block:(void(^)(int code, id data))block`
+
+Parameter Description:
+
+| Parameter  | Type  | Description        | Value                                         |
+| ---------- | ----- | ------------------ | --------------------------------------------- |
+| outputType | UInt8 | Output control type | 1: Start Sensor output<br>2: Stop Sensor output |
+| sensorType | UInt8 | Sensor type | See the table below |
+
+Supported `sensorType` values:
 
 | Value | Meaning              | Description                          |
 | ----- | -------------------- | ------------------------------------ |
@@ -2926,122 +2952,83 @@ Valid `sensorType` combinations for PPG/ACC/PPG Red/IR historical collection:
 | 11    | PPG Green + ACC + IR | PPG Green, ACC and IR simultaneously |
 | 12    | PPG Red + IR         | PPG Red and IR simultaneously        |
 | 13    | PPG Red + ACC + IR   | PPG Red, ACC and IR simultaneously   |
+| 16    | RRI                 | RRI only                            |
 
-> **Rules: PPG Green and PPG Red cannot coexist; IR cannot start alone, must be combined with PPG Green or PPG Red.**
+> **Rules: PPG Green and PPG Red cannot coexist; IR cannot start alone and must be combined with PPG Green or PPG Red. RRI must start alone and cannot be combined with other sensors.**
 >
-> **Note:** The control API's `sensorType` is a sensor bitmask, while the returned dictionary's `sensorType` is a data type. They use different numbering. For example, control `sensorType=1` starts ACC, while historical data `sensorType=1` means PPG. Control `sensorType=5` starts PPG Red + ACC, while sleep real-time data `sensorType=5` means a sleep state.
+> **Note:** Control values and returned data types use different numbering. For example, control `sensorType=1` means ACC, while historical `sensorType=1` means PPG. RRI uses control value `16` and historical data type `5`. In sleep real-time notifications, `sensorType=5` still means a sleep state; these notifications are received separately from RRI history.
 
+**Collection stop reasons and command results**
 
-##### 5.2.5.0 PPG Timed Monitoring
+| Callback or notification | Description |
+| --- | --- |
+| `BluetoothNotificationHealthRingSenorStopChange` | `userInfo[@"reason"]`:<br>`1`: App requested a stop<br>`2`: Collection completed<br>`9`: Device not worn (`SendState_NotWorn`) |
+| `block(code, data)` | `code == 0` means the start or stop command succeeded; a nonzero code means it failed. |
 
-> PPG timed monitoring setting, similar to heart rate/HRV timed monitoring;
->
-> Configuration table property: `isSupportPPGMonitoring`
-
-> Recommended monitoring intervals: 30 or 60 minutes.
-
-Method Description:
-
-`+(void)setPPGMode:(DHHrvModeSetModel *)model block:(void(^)(int code, id data))block`
-
-`+(void)getPPGMode:(void(^)(int code, id data))block`
-
-Parameter Description:
-
-| Parameter | Type              | Description | Value                                                        |
-| --------- | ----------------- | ----------- | ------------------------------------------------------------ |
-| model     | DHHrvModeSetModel | Class       | isOpen: true on/false off<br>interval: monitoring interval in minutes; recommended: 30 or 60<br>startHour: 0 fixed<br>startMinute: 0 fixed<br>endHour: 23 fixed<br>endMinute: 59 fixed |
-
-Example of usage:
+Call `registerSensorStopObserver` once during setup, then start collection when needed:
 
 ```objective-c
-//Set PPG monitoring
-DHHrvModeSetModel *tModeSetModel = [[DHHrvModeSetModel alloc] init];
-tModeSetModel.isOpen = YES;
-tModeSetModel.startHour = 00;
-tModeSetModel.startMinute = 00;
-tModeSetModel.endHour = 23;
-tModeSetModel.endMinute = 59;
-tModeSetModel.interval = 60; // Recommended monitoring interval: 60 minutes
-[DHBleCommand setPPGMode:tModeSetModel block:^(int code, id  _Nonnull data) {
-    if (code == 0){ NSLog(@"setPPGMode OK"); }
-}];
-
-//Get PPG monitoring
-[DHBleCommand getPPGMode:^(int code, id  _Nonnull data) {
-    if (code == 0){
-        DHHrvModeSetModel *model = data;
-        NSLog(@"getPPGMode OK isOpen %d", model.isOpen);
-    }
-}];
-```
-
-
-##### 5.2.5.1 Start and Stop Sensor Raw Data
-
-> This API controls only PPG/ACC/PPG Red/IR historical raw data collection. It is not required for sleep real-time data.
->
-> block callback with code==0 indicates start/stop success;
->
-> The device may also stop the sensor actively, notified via `BluetoothNotificationHealthRingSenorStopChange`.
-
-Method Description:
-
-`+(void)ringControlSensorRaw:(UInt8)outputType type:(UInt8)sensorType block:(void(^)(int code, id data))block`
-
-Parameter Description:
-
-| Parameter  | Type  | Description        | Value                                         |
-| ---------- | ----- | ------------------ | --------------------------------------------- |
-| outputType | UInt8 | Output control type | 1: Start Sensor output<br>2: Stop Sensor output |
-| sensorType | UInt8 | Sensor type (bitmask) | See valid combinations table above |
-
-Example of usage:
-
-```objective-c
-//Listen for device-initiated sensor stop
-[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sensorStopChange:) name:BluetoothNotificationHealthRingSenorStopChange object:nil];
-
-- (void)sensorStopChange:(NSNotification *)ntf {
-    NSLog(@"Device stopped sensor actively");
+- (void)registerSensorStopObserver {
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sensorStopChange:)
+                                                 name:BluetoothNotificationHealthRingSenorStopChange object:nil];
 }
 
-//Start PPG+ACC raw data output (sensorType=3)
-[DHBleCommand ringControlSensorRaw:1 type:3 block:^(int code, id data) {}];
+- (void)startPpgAndAccCollection {
+    [DHBleCommand ringControlSensorRaw:1 type:3 block:^(int code, id data) {}];
+}
 
-//Stop PPG+ACC raw data output
-[DHBleCommand ringControlSensorRaw:2 type:3 block:^(int code, id data) {}];
+- (void)sensorStopChange:(NSNotification *)notification {
+    NSLog(@"Collection stopped, reason=%@", notification.userInfo[@"reason"]);
+}
 
-// Remove the observer when the page is destroyed or no longer needs the event.
+// To stop manually: [DHBleCommand ringControlSensorRaw:2 type:3 block:^(int code, id data) {}];
+```
+
+To collect RRI instead of PPG + ACC:
+
+```objective-c
+if (deviceFuncV2Model.isSupportSensorRawRRI) { // Function table obtained after connection
+    [DHBleCommand ringControlSensorRaw:1 type:16 block:^(int code, id data) {
+        NSLog(@"RRI start code=%d", code);
+    }];
+}
+// [DHBleCommand ringControlSensorRaw:2 type:16 block:^(int code, id data) {}];
+
+```
+
+Remove the observer when no longer needed:
+
+```objective-c
 [[NSNotificationCenter defaultCenter] removeObserver:self
                                                 name:BluetoothNotificationHealthRingSenorStopChange
                                               object:nil];
 ```
 
+##### 5.2.5.1 Historical Raw Data Retrieval
 
-##### 5.2.5.2 Historical Raw Data Retrieval
-
-> PPG/ACC/PPG Red/IR raw data is available only through history retrieval. The device collects and stores the data first, and the APP later actively synchronizes it using `ringGetHistorySensorRaw`.
+> PPG/ACC/PPG Red/IR/RRI raw data is available only through history retrieval. The device collects and stores the data first, and the APP later actively synchronizes it using `ringGetHistorySensorRaw`.
 >
-> Data is returned via `dataBlock` callback. `block` with `code==0` indicates sync is complete.
+> Data is returned via `dataBlock`; an empty array means no data is available. In `block`, `code==0` indicates sync completion and a non-zero code indicates failure. After a successful sync, the device clears the synchronized data; save any results you need.
 
 Method Description:
 
 `+(void)ringGetHistorySensorRaw:(void(^)(int code, id data))block dataBlock:(void(^)(int code, int progress, id data))dataBlock`
 
-`dataBlock` returns `NSArray<NSDictionary *>`; each dictionary represents one sensor data packet:
+`dataBlock` returns `NSArray<NSDictionary *>`; each dictionary represents one group of samples:
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| sensorType | NSNumber | Data type: 1=PPG, 2=ACC, 3=PPG Red, 4=IR |
-| sequence | NSNumber | Packet sequence starting from 1 and incrementing for every returned packet; all simultaneously enabled sensors share the same sequence |
-| count | NSNumber | Number of samples in the current packet |
+| sensorType | NSNumber | Data type: 1=PPG, 2=ACC, 3=PPG Red, 4=IR, 5=RRI |
+| sequence | NSNumber | Group number, starting at 1. All sensors share one increasing sequence. |
+| count | NSNumber | Number of samples in this group, excluding the timestamp |
 | ppgData | NSArray&lt;NSNumber *&gt; | PPG samples, each int32; present only when sensorType=1 |
 | accData | NSArray&lt;NSDictionary *&gt; | ACC samples, each containing x, y, and z int16 values; present only when sensorType=2 |
 | ppgRedData | NSArray&lt;NSNumber *&gt; | PPG Red samples, each int32; present only when sensorType=3 |
 | irData | NSArray&lt;NSNumber *&gt; | IR samples, each int32; present only when sensorType=4 |
+| timestamp | NSNumber | Unix timestamp in seconds: recording start for PPG, group start for RRI; absent for legacy PPG and ACC. |
+| rriDataList | NSArray&lt;NSNumber *&gt; | RRI values in milliseconds, each an unsigned UInt32; 1–64 values per group, returning the actual number when fewer than 64 are available; present only when sensorType=5 |
 
-> `dataBlock` is called only once with the complete result array, and `progress` is always 100. Raw samples do not contain individual timestamps.
+> On a successful read, `dataBlock` delivers the complete array once with `progress` set to `100`. Use the completion `block` for the final sync result.
 
 Example of usage:
 
@@ -3053,12 +3040,13 @@ Example of usage:
         NSArray *resultArray = data;
         for (NSDictionary *info in resultArray) {
             NSLog(@"sensorType=%@ seq=%@ count=%@", info[@"sensorType"], info[@"sequence"], info[@"count"]);
+            if (info[@"timestamp"]) NSLog(@"Group start (Unix seconds): %@", info[@"timestamp"]);
         }
     }
 }];
 ```
 
-##### 5.2.5.3 Sleep State Real-Time Push
+##### 5.2.5.2 Sleep State Real-Time Push
 
 > Sleep state data supports only real-time push. Do not call `ringControlSensorRaw` to start or stop it. When supported by the device, sleep state data is automatically pushed during sleep.
 >
@@ -3078,16 +3066,9 @@ Example of usage:
 | timestamp | NSNumber | Unix timestamp in seconds |
 | mode | NSNumber | Sleep mode |
 
-Sleep modes:
-
-| Value | Description |
-| ----- | ----------- |
-| 17 | Sleep start |
-| 34 | Sleep end |
-| 1 | Deep sleep |
-| 2 | Light sleep |
-| 3 | Awake |
-| 4 | REM |
+| Field | Values |
+| --- | --- |
+| Sleep mode | `17`: Sleep start<br>`34`: Sleep end<br>`1`: Deep sleep<br>`2`: Light sleep<br>`3`: Awake<br>`4`: REM |
 
 Example:
 
@@ -3115,7 +3096,53 @@ Example:
                                               object:nil];
 ```
 
+##### 5.2.5.3 PPG Timed Monitoring
 
+> PPG timed monitoring setting, similar to heart rate/HRV timed monitoring;
+>
+> Configuration table property: `isSupportPPGMonitoring`
+
+> Recommended monitoring intervals: 30 or 60 minutes.
+
+Method Description:
+
+`+(void)setPPGMode:(DHHrvModeSetModel *)model block:(void(^)(int code, id data))block`
+
+`+(void)getPPGMode:(void(^)(int code, id data))block`
+
+Parameter Description:
+
+| Parameter | Type              | Description | Value                                                        |
+| --------- | ----------------- | ----------- | ------------------------------------------------------------ |
+| model     | DHHrvModeSetModel | Class       | isOpen: true on/false off<br>interval: monitoring interval in minutes; recommended: 30 or 60<br>the example uses the full day, 00:00–23:59 |
+
+Example of usage:
+
+```objective-c
+//Set PPG monitoring
+DHHrvModeSetModel *tModeSetModel = [[DHHrvModeSetModel alloc] init];
+tModeSetModel.isOpen = YES;
+tModeSetModel.startHour = 00;
+tModeSetModel.startMinute = 00;
+tModeSetModel.endHour = 23;
+tModeSetModel.endMinute = 59;
+tModeSetModel.interval = 60; // Recommended monitoring interval: 60 minutes
+[DHBleCommand setPPGMode:tModeSetModel block:^(int code, id  _Nonnull data) {
+    if (code == 0){ NSLog(@"setPPGMode OK"); }
+}];
+
+```
+
+Read the configuration (to verify a change, call after the set succeeds):
+
+```objective-c
+[DHBleCommand getPPGMode:^(int code, id  _Nonnull data) {
+    if (code == 0){
+        DHHrvModeSetModel *model = data;
+        NSLog(@"getPPGMode OK isOpen %d", model.isOpen);
+    }
+}];
+```
 
 ##### 5.2.5.4 PPG Sample Rate Settings and Retrieval
 
@@ -3129,7 +3156,7 @@ Methods:
 
 | Parameter | Description |
 | --------- | ----------- |
-| sampleRate | PPG sample rate in Hz |
+| sampleRate | Set a rate from 0 to 1000 Hz. Choose a rate supported by the firmware. |
 
 For settings, `code=0` indicates success. For successful queries, `data` is an NSNumber containing the sample rate in Hz.
 
@@ -3138,7 +3165,11 @@ For settings, `code=0` indicates success. For successful queries, `data` is an N
     NSLog(@"setPpgSampleRate code=%d", code);
 }];
 
-// Query after the setting operation has completed.
+```
+
+Read the sample rate (to verify a change, call after the set succeeds):
+
+```objective-c
 [DHBleCommand getPpgSampleRate:^(int code, id data) {
     if (code == 0 && [data isKindOfClass:NSNumber.class]) {
         NSLog(@"PPG sample rate=%@ Hz", data);
@@ -3147,6 +3178,12 @@ For settings, `code=0` indicates success. For successful queries, `data` is an N
 ```
 
 ## SDK Revision History
+
+**V2.0.0_261130** (2026.11.30)
+
+- Added RRI collection and history retrieval on devices with `isSupportSensorRawRRI`. RRI values in `rriDataList` are in milliseconds.
+- PPG history now includes the recording start time for green, red, and IR channels. On devices with `isSupportSensorRawPPGTimestamp`, `timestamp` is the start time in Unix seconds; legacy PPG records omit this field.
+- Standardized the not-worn code: single real-time measurements, composite measurements, and raw sensor collection all report `9` (`SendState_NotWorn`) when they end because the device is not worn.
 
 **V2.0.0_261116** (2026.11.16)
 

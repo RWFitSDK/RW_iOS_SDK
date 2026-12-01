@@ -26,12 +26,19 @@
     // Put teardown code here. This method is called after the invocation of each test method in the class.
 }
 
-- (void)testExample {
-    // UI tests must launch the application that they test.
+- (void)testSceneLaunchAndReturnToDeviceTab {
     XCUIApplication *app = [[XCUIApplication alloc] init];
     [app launch];
-
-    // Use XCTAssert and related functions to verify your tests produce the correct results.
+    XCUIElement *home = app.buttons[@"demo.tab.home"];
+    XCUIElement *device = app.buttons[@"demo.tab.device"];
+    XCTAssertTrue([home waitForExistenceWithTimeout:10]);
+    XCTAssertTrue(home.isSelected);
+    [device tap];
+    XCTAssertTrue(device.isSelected);
+    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+    [app activate];
+    XCTAssertTrue([device waitForExistenceWithTimeout:10]);
+    XCTAssertTrue(device.isSelected);
 }
 
 - (void)testLaunchPerformance {

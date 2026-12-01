@@ -26,6 +26,7 @@
 		AB1F60B62F1B461F00758020 /* WorkoutRunningController.m in Sources */ = {isa = PBXBuildFile; fileRef = AB1F60B32F1B461F00758020 /* WorkoutRunningController.m */; };
 		AB1F60B92F1B475500758020 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = AB1F60B72F1B475500758020 /* Localizable.strings */; };
 		AB3AA1A5288A3EB700FAC387 /* AppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = AB3AA1A4288A3EB700FAC387 /* AppDelegate.m */; };
+		CBAA12A5288A3EB700FAC387 /* DemoSceneDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = CBAA12A4288A3EB700FAC387 /* DemoSceneDelegate.m */; };
 		AB483C54286418D7000234B0 /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = AB483C52286418D7000234B0 /* Main.storyboard */; };
 		AB483C56286418D7000234B0 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AB483C55286418D7000234B0 /* Assets.xcassets */; };
 		AB483C59286418D7000234B0 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = AB483C57286418D7000234B0 /* LaunchScreen.storyboard */; };
@@ -105,7 +106,9 @@
 		AB1F60BB2F1B477C00758020 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		AB1F60BC2F1B477C00758020 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
 		AB3AA1A3288A3EB700FAC387 /* AppDelegate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = AppDelegate.h; sourceTree = "<group>"; };
+		CBAA12A3288A3EB700FAC387 /* DemoSceneDelegate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = DemoSceneDelegate.h; sourceTree = "<group>"; };
 		AB3AA1A4288A3EB700FAC387 /* AppDelegate.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = AppDelegate.m; sourceTree = "<group>"; };
+		CBAA12A4288A3EB700FAC387 /* DemoSceneDelegate.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = DemoSceneDelegate.m; sourceTree = "<group>"; };
 		AB483C46286418D7000234B0 /* DHBleSDKDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DHBleSDKDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB483C53286418D7000234B0 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		AB483C55286418D7000234B0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -218,7 +221,9 @@
 			isa = PBXGroup;
 			children = (
 				AB3AA1A3288A3EB700FAC387 /* AppDelegate.h */,
+				CBAA12A3288A3EB700FAC387 /* DemoSceneDelegate.h */,
 				AB3AA1A4288A3EB700FAC387 /* AppDelegate.m */,
+				CBAA12A4288A3EB700FAC387 /* DemoSceneDelegate.m */,
 			);
 			path = AppDelegate;
 			sourceTree = "<group>";
@@ -559,6 +564,7 @@
 				D10000000000000000000006 /* RWHealthDetailController.m in Sources */,
 				AB1F60B62F1B461F00758020 /* WorkoutRunningController.m in Sources */,
 				AB3AA1A5288A3EB700FAC387 /* AppDelegate.m in Sources */,
+				CBAA12A5288A3EB700FAC387 /* DemoSceneDelegate.m in Sources */,
 				AB1F60AA2F1A61C700758020 /* NewHomeController.m in Sources */,
 				AB036DA92D378CEA00B69787 /* BaseCellModel.m in Sources */,
 				AB1F60B12F1B438000758020 /* WorkoutTypeController.m in Sources */,

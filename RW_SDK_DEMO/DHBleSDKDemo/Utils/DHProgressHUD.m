@@ -8,12 +8,13 @@
 #import "UIColor+DHColor.h"
 
 static const NSTimeInterval kDHProgressHUDAutoDismissInterval = 1.5;
-static const NSTimeInterval kDHProgressHUDMaxDismissInterval = 12.0;
+static __weak MBProgressHUD *dh_currentHUD;
 
 static UIView *dh_hudContainerView(void) {
     // 优先取前台场景的 keyWindow, 兼容 iOS 15+ 场景 API
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (scene.activationState != UISceneActivationStateForegroundActive) {
+        if (scene.activationState != UISceneActivationStateForegroundActive &&
+            scene.activationState != UISceneActivationStateForegroundInactive) {
             continue;
         }
         if ([scene isKindOfClass:[UIWindowScene class]]) {
@@ -25,7 +26,7 @@ static UIView *dh_hudContainerView(void) {
             }
         }
     }
-    return UIApplication.sharedApplication.delegate.window;
+    return nil;
 }
 
 @implementation DHProgressHUD
@@ -40,6 +41,7 @@ static UIView *dh_hudContainerView(void) {
     if (!hud) {
         hud = [MBProgressHUD showHUDAddedTo:view animated:YES];
     }
+    dh_currentHUD = hud;
     // 原 SVProgressHUD 全局样式迁移: 圆角 10 / 灰底 0.9 / 黑字 / PingFang 16
     hud.bezelView.color = [UIColor dh_colorWithHexString:@"#CCCCCC" alpha:0.9];
     hud.contentColor = [UIColor dh_colorWithHexString:@"#000000"];
@@ -72,14 +74,11 @@ static UIView *dh_hudContainerView(void) {
 }
 
 + (void)dismiss {
-    UIView *view = dh_hudContainerView();
-    if (!view) {
-        return;
-    }
-    MBProgressHUD *hud = [MBProgressHUD HUDForView:view];
-    // 最长展示 12s 兜底由调用方场景保证, 这里立即隐藏
-    [hud hideAnimated:YES];
-    [MBProgressHUD hideHUDForView:view animated:YES];
+    MBProgressHUD *hud = dh_currentHUD;
+    dh_currentHUD = nil;
+    if (!hud) return;
+    BOOL foreground = hud.window.windowScene.activationState == UISceneActivationStateForegroundActive;
+    [hud hideAnimated:foreground];
 }
 
 @end

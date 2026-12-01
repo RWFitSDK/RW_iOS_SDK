@@ -22,6 +22,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL isSupportDeviceSize;
 /// 是否支持震动总开关设置与获取 / Supports the master vibration switch.
 @property (nonatomic, assign) BOOL isSupportVibrationSwitch;
+/// 是否支持单次震动时长设置与获取 / Supports single vibration duration.
+@property (nonatomic, assign) BOOL isSupportVibrationDuration;
 
 @property (nonatomic, assign) BOOL isTakePhoto;
 @property (nonatomic, assign) BOOL isLEDLight;
@@ -81,6 +83,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL isSupportAppStatus; //戒指App前后台指令是否支持;
 @property (nonatomic, assign) BOOL isSupportMuslimCountSwitch; //戒指Muslim计数开关;
 @property (nonatomic, assign) BOOL isSupportCountControl; //是否支持计数识别开关与状态查询(SUPPORT_COUNT_SWITCH bit1, 协议offset28)
+/// 是否支持TXY设备功耗档位设置与获取，协议offset28 SUPPORT_COUNT_SWITCH bit2。
+@property (nonatomic, assign) BOOL isSupportPowerProfile;
+/// 是否支持主动触发计数提醒震动，协议 offset 28 SUPPORT_COUNT_SWITCH bit3。
+@property (nonatomic, assign) BOOL isSupportCountVibrationTrigger;
 @property (nonatomic, assign) UInt8 isSupportHrSp02Alert; //是否支持HR报警提示功能（保留历史属性名）
 @property (nonatomic, assign) UInt8 isSupportSp02Alert; //是否支持SP02报警提示功能
 @property (nonatomic, assign) BOOL isSupportMotoVibrationLevel; //是否支持马达震动提醒
@@ -115,6 +121,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL isSupportSensorRawPPGRed; //是否支持获取PPG Red原始数据
 @property (nonatomic, assign) BOOL isSupportSensorRawIR; //是否支持获取红外IR原始数据
 @property (nonatomic, assign) BOOL isSupportSensorRawSleep; //是否支持睡眠实时数据
+@property (nonatomic, assign) BOOL isSupportSensorRawRRI; //是否支持RRI采集及历史获取
+@property (nonatomic, assign) BOOL isSupportSensorRawPPGTimestamp; // PPG历史支持返回采集开始时间，同一次采集的各组时间戳相同
 
 
 @end

@@ -319,13 +319,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 控制传感器原始数据输出
 /// @param outputType 1: 开启Sensor输出 2: 关闭Sensor输出
-/// @param sensorType 1: ACC  2: PPG
+/// @param sensorType 传感器位图：1=ACC，2=PPG绿光，4=PPG红光，8=IR；16=RRI，RRI需isSupportSensorRawRRI支持且只能单独采集
 + (void)ringControlSensorRaw:(UInt8)outputType type:(UInt8)sensorType
                        block:(void(^)(int code, id data))block;
 
 /// 获取传感器历史原始数据
-/// @param block 同步完成回调, code==0 表示同步完成
-/// @param dataBlock 数据回调, data为NSArray<NSDictionary>，每个元素包含 sensorType, sequence, count + 对应数据数组(ppgData/accData/ppgRedData/irData)
+/// 支持isSupportSensorRawPPGTimestamp时，绿光/红光/IR每组包含timestamp（Unix秒）；旧格式PPG和ACC无此字段。
+/// @param block 同步完成回调；code==0 表示成功。上次同步尚未完成时，重复请求仅通过此回调返回 SendState_DuplicateSend。
+/// @param dataBlock 数据回调, data为NSArray<NSDictionary>，每个元素包含 sensorType, sequence, count + 对应数据数组(ppgData/accData/ppgRedData/irData)。RRI的sensorType=5，另含timestamp(Unix秒)、rriDataList(NSNumber无符号毫秒值，每组1～64项)
 + (void)ringGetHistorySensorRaw:(void(^)(int code, id data))block dataBlock:(void(^)(int code, int progress, id data))dataBlock;
 
 /// 独立同步体动记录，需isSupportActigraphy为YES。
@@ -499,6 +500,10 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)setVibrationSwitch:(BOOL)enabled block:(void(^)(int code, id data))block;
 /// 获取震动总开关；成功时 data 为 NSNumber(BOOL)。Get the vibration switch as NSNumber(BOOL).
 + (void)getVibrationSwitch:(void(^)(int code, id data))block;
+/// 设置单次震动时长（100～1000 ms）。需 isSupportVibrationDuration。Set a single vibration's duration in milliseconds.
++ (void)setVibrationDuration:(NSInteger)durationMs block:(void(^)(int code, id _Nullable data))block;
+/// 获取单次震动时长。成功时 data 为 NSNumber（毫秒）。Get the duration in milliseconds as an NSNumber.
++ (void)getVibrationDuration:(void(^)(int code, id _Nullable data))block;
 
 #pragma mark- Muslim时间显示模式
 

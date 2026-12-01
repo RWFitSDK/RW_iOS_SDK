@@ -260,6 +260,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *functionDetailValues;
 @property (nonatomic, strong) NSObject *compositeDemoRequest;
 @property (nonatomic, copy) NSString *compositeDemoResults;
+@property (nonatomic, assign) UInt8 sensorRawControlType;
 
 
 @property (nonatomic, strong) NSArray *groupTitleArr;
@@ -315,6 +316,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
 
     self.functionHealthList = @[@"Real-time, single-instance health data monitoring-实时单次启动健康数据检测(心率,血氧,HRV, 压力, 血糖)", @"Get HeartRate Monitor(获取心率监听)", @"Set HeartRate Monitor(设置心率监听)",@"Get Blood oxygen Monitor(获取血氧监听)", @"Set Blood oxygen Monitor(设置血氧监听)",@"Get HRV Monitor(获取HRV监听)", @"Set HRV Monitor(设置HRV监听)",@"Get PPG Monitor(获取PPG监听)", @"Set PPG Monitor(设置PPG监听)",@"Get Stress Monitor(获取压力监听)", @"Set Stress Monitor(设置压力监听)",@"Get Blood Sugar Monitor(获取血糖监听)", @"Set Blood Sugar Monitor(设置血糖监听)", @"Sync all your health data(同步所有健康数据)", @"Get Blood Pressure Monitor(获取血压监听)", @"Set Blood Pressure Monitor(设置血压监听)", @"Get Temperature Monitor(获取定时体温监测)", @"Set Temperature Monitor(设置定时体温监测)", @"Get Muslim Time Display Mode(获取Muslim时间显示模式)", @"Set Muslim Time Display Mode(设置Muslim时间显示模式)", @"Get Muslim Count Reset Mode(获取Muslim计数清零方式)", @"Set Muslim Count Reset Mode(设置Muslim计数清零方式)", @"PPG Raw Data(PPG原始数据：启动、停止采集或获取历史)", @"HR Calibration(心率校正)", @"Get Fall Detect(获取跌落提醒开关)", @"Set Fall Detect(设置跌落提醒)", @"Get Count Reminder(获取计数提醒间隔)", @"Set Count Reminder(设置计数提醒间隔)"];
 
+    self.functionHealthList = [self.functionHealthList arrayByAddingObject:@"RRI Raw Data-RRI原始数据"];
     self.functionWorkoutList = @[@"Workout-多运动"];
 
     self.functionOTAList = @[@"Firmware upgrade ota - 固件升级"];
@@ -465,6 +467,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
         self.infoDeviceStateLb.text = @"Disconnected";
         // 断开后清除本次连接读取/设置的展示值，避免换设备后显示旧数据。
         [self.functionDetailValues removeAllObjects];
+        self.sensorRawControlType = 0;
         self.compositeDemoRequest = nil;
         self.compositeDemoResults = nil;
     }
@@ -480,6 +483,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
     else{
         self.infoDeviceStateLb.text = @"Disconnected";
         [self.functionDetailValues removeAllObjects];
+        self.sensorRawControlType = 0;
         self.compositeDemoRequest = nil;
         self.compositeDemoResults = nil;
     }
@@ -765,8 +769,15 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
 
 - (void)sensorRawStopNotification:(NSNotification *)ntf
 {
-    NSLog(@"PPG raw collection stopped: %@", ntf.userInfo ?: @{});
-    SHOWHUD(NSLocalizedString(@"rw_ppg_complete", nil))
+    NSInteger reason = [ntf.userInfo[@"reason"] integerValue];
+    NSString *status = reason == 1 ? RWChoiceText(@"Stopped by App", @"App主动停止")
+        : reason == 2 ? RWChoiceText(@"Collection complete", @"采集完成")
+        : reason == SendState_NotWorn ? RWChoiceText(@"Device not worn", @"设备未佩戴")
+        : RWChoiceText(@"Collection stopped", @"采集已停止");
+    NSLog(@"Sensor raw collection stopped: type=%u reason=%zd", self.sensorRawControlType, reason);
+    if (self.sensorRawControlType == 16) [self updateDetailText:status section:1 sourceRow:28];
+    else if (self.sensorRawControlType == 2) [self updateDetailText:status section:1 sourceRow:22];
+    dispatch_async(dispatch_get_main_queue(), ^{ SHOWHUD(status) });
 }
 
 - (void)showPpgRawDataActionsFromSourceView:(UIView *)sourceView
@@ -802,6 +813,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
 
 - (void)startPpgRawData
 {
+    self.sensorRawControlType = 2;
     // PPG固定使用sensorType=2，与Android和微信小程序Demo保持一致。
     [DHBleCommand ringControlSensorRaw:1 type:2 block:^(int code, id  _Nonnull data) {
         NSLog(@"Start PPG Raw code %d", code);
@@ -812,6 +824,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
 
 - (void)stopPpgRawData
 {
+    self.sensorRawControlType = 2;
     [DHBleCommand ringControlSensorRaw:2 type:2 block:^(int code, id  _Nonnull data) {
         NSLog(@"Stop PPG Raw code %d", code);
         NSString *message = code == 0 ? NSLocalizedString(@"rw_stop_command_sent", nil) : [NSString stringWithFormat:NSLocalizedString(@"rw_measurement_stop_failed", nil), code];
@@ -846,6 +859,108 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
             NSArray *ppgData = info[@"ppgData"];
             sampleCount += [ppgData isKindOfClass:[NSArray class]] ? ppgData.count : [info[@"count"] integerValue];
         }
+    }];
+}
+
+- (void)showRriRawDataActionsFromSourceView:(UIView *)sourceView
+{
+    if (![DHBluetoothManager shareInstance].deviceFuncV2Model.isSupportSensorRawRRI) {
+        SHOWHUD(NSLocalizedString(@"rw_not_supported", nil))
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:RWChoiceText(@"RRI Raw Data", @"RRI原始数据")
+        message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:RWChoiceText(@"Start", @"启动") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf controlRriRaw:1];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:RWChoiceText(@"Stop", @"停止") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf controlRriRaw:2];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:RWChoiceText(@"Get History", @"获取历史") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf getRriRawHistory];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
+    if (alert.popoverPresentationController) {
+        alert.popoverPresentationController.sourceView = sourceView ?: self.view;
+        alert.popoverPresentationController.sourceRect = sourceView ? sourceView.bounds : self.view.bounds;
+    }
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)controlRriRaw:(UInt8)outputType
+{
+    if (![DHBluetoothManager shareInstance].deviceFuncV2Model.isSupportSensorRawRRI) {
+        SHOWHUD(NSLocalizedString(@"rw_not_supported", nil))
+        return;
+    }
+    self.sensorRawControlType = 16;
+    __weak typeof(self) weakSelf = self;
+    [DHBleCommand ringControlSensorRaw:outputType type:16 block:^(int code, id data) {
+        NSLog(@"[RRI] control=%u code=%d", outputType, code);
+        NSString *status = code == 0
+            ? (outputType == 1 ? RWChoiceText(@"Collecting", @"采集中") : RWChoiceText(@"Stop command sent", @"停止指令已发送"))
+            : [NSString stringWithFormat:RWChoiceText(@"Request failed (%d)", @"操作失败（%d）"), code];
+        [weakSelf updateDetailText:status section:1 sourceRow:28];
+    }];
+}
+
+- (NSString *)rriHistoryText:(NSArray<NSDictionary *> *)records
+{
+    if (records.count == 0) return RWChoiceText(@"No RRI history", @"暂无RRI历史数据");
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSDictionary *record in records) {
+        NSString *time = [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:[record[@"timestamp"] doubleValue]]];
+        NSArray *values = record[@"rriDataList"];
+        [lines addObject:[NSString stringWithFormat:@"%@ · seq=%@ · count=%@\n[%@] ms", time,
+            record[@"sequence"], record[@"count"], [values componentsJoinedByString:@", "]]];
+    }
+    return [lines componentsJoinedByString:@"\n\n"];
+}
+
+- (void)requestRriHistory:(void(^)(int code, id data))completion dataBlock:(void(^)(int code, int progress, id data))dataBlock
+{
+    [DHBleCommand ringGetHistorySensorRaw:completion dataBlock:dataBlock];
+}
+
+- (void)getRriRawHistory
+{
+    if (![DHBluetoothManager shareInstance].deviceFuncV2Model.isSupportSensorRawRRI) {
+        SHOWHUD(NSLocalizedString(@"rw_not_supported", nil))
+        return;
+    }
+    SHOWHUDNODISS(RWChoiceText(@"Reading RRI history…", @"正在获取RRI历史…"))
+    __block NSArray<NSDictionary *> *records = @[];
+    __weak typeof(self) weakSelf = self;
+    [self requestRriHistory:^(int code, id data) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HUDDISS
+            if (!weakSelf) return;
+            if (code != 0) {
+                NSString *status = [NSString stringWithFormat:NSLocalizedString(@"rw_read_failed", nil), code];
+                [weakSelf updateDetailText:status section:1 sourceRow:28];
+                SHOWHUD(status)
+                return;
+            }
+            NSUInteger samples = 0;
+            for (NSDictionary *record in records) samples += [record[@"rriDataList"] count];
+            [weakSelf updateDetailText:[NSString stringWithFormat:RWChoiceText(@"%lu groups · %lu samples", @"%lu组 · %lu个值"),
+                (unsigned long)records.count, (unsigned long)samples] section:1 sourceRow:28];
+            UIAlertController *result = [UIAlertController alertControllerWithTitle:RWChoiceText(@"RRI History", @"RRI历史数据")
+                message:[weakSelf rriHistoryText:records] preferredStyle:UIAlertControllerStyleAlert];
+            [result addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_confirm", nil) style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:result animated:YES completion:nil];
+        });
+        NSLog(@"[RRI] history finished code=%d groups=%lu", code, (unsigned long)records.count);
+    } dataBlock:^(int code, int progress, id data) {
+        NSLog(@"[RRI] history data code=%d progress=%d records=%@", code, progress, data);
+        if (code != 0 || ![data isKindOfClass:NSArray.class]) return;
+        NSPredicate *rri = [NSPredicate predicateWithBlock:^BOOL(NSDictionary *record, NSDictionary *bindings) {
+            return [record[@"sensorType"] integerValue] == 5;
+        }];
+        records = [data filteredArrayUsingPredicate:rri];
     }];
 }
 
@@ -1333,6 +1448,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
         if (menu.isDataTypeHeart) [health addObject:@23];
         addPair(health, menu.isSupportFallDetect, 24, 25);
         addPair(health, menu.isSupportCountReminder, 26, 27);
+        if (menu.isSupportSensorRawRRI) [health addObject:@28];
     }
     [base sortUsingSelector:@selector(compare:)];
     self.visibleBaseIndexes = base;
@@ -1383,7 +1499,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
             case 2: case 4: case 6: case 8: case 10: case 12: case 15: case 17:
                 return RWChoiceText(@"0 / 10 / 30 / 60 min", @"关 / 10 / 30 / 60分");
             case 19: case 21: return select;
-            case 22: return RWChoiceText(@"Start / Stop / History", @"启动 / 停止 / 历史");
+            case 22: case 28: return RWChoiceText(@"Start / Stop / History", @"启动 / 停止 / 历史");
             case 23: return RWChoiceText(@"Calibrate", @"校正");
             case 25: return RWChoiceText(@"On / Off", @"开 / 关");
             case 27: return @"0 / 30 / 60 / 90 / 120 min";
@@ -1397,7 +1513,7 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
 - (void)updateDetailText:(NSString *)text section:(NSInteger)section sourceRow:(NSInteger)sourceRow
 {
     if (text.length == 0) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_block_t update = ^{
         self.functionDetailValues[[NSString stringWithFormat:@"%zd-%zd", section, sourceRow]] = text;
         NSArray<NSNumber *> *indexes = section == 0 ? self.visibleBaseIndexes : self.visibleHealthIndexes;
         NSUInteger visibleRow = [indexes indexOfObject:@(sourceRow)];
@@ -1405,7 +1521,10 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
             NSIndexPath *indexPath = [NSIndexPath indexPathForRow:visibleRow inSection:section];
             [self.functionTb reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
         }
-    });
+    };
+    // SDK回调已在主线程时立即更新，避免断连清空后再异步写回旧值。
+    if (NSThread.isMainThread) update();
+    else dispatch_async(dispatch_get_main_queue(), update);
 }
 
 - (NSIndexPath *)sourceIndexPathForVisibleIndexPath:(NSIndexPath *)indexPath
@@ -2475,6 +2594,10 @@ static NSString *RWLocalizedFunctionTitle(NSString *title)
         else if (indexPath.row == 22){ //PPG原始数据
             UITableViewCell *cell = [tableView cellForRowAtIndexPath:visibleIndexPath];
             [self showPpgRawDataActionsFromSourceView:cell ?: tableView];
+        }
+        else if (indexPath.row == 28){ //RRI原始数据
+            UITableViewCell *cell = [tableView cellForRowAtIndexPath:visibleIndexPath];
+            [self showRriRawDataActionsFromSourceView:cell ?: tableView];
         }
         else if (indexPath.row == 23){ //心率校正
             [DHBleCommand startFactoryTest:0x15 block:^(int code, id  _Nonnull data) {
