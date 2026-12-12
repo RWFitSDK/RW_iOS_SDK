@@ -12,6 +12,254 @@
 #import "../DHBleSDKDemo/Controllers/RWHealthHomeController.h"
 #import "../DHBleSDKDemo/Managers/DHBluetoothManager.h"
 #import "../DHBleSDKDemo/Controllers/NewHomeController.h"
+#import "../DHBleSDKDemo/Controllers/RingRecording/RWRecordingDownload.h"
+#import "../DHBleSDKDemo/Controllers/RingRecording/RWRawRecordingPlayer.h"
+#import "../DHBleSDKDemo/Controllers/RingRecording/RecordingViewController.h"
+
+// In-memory peripheral; files and CRC calculations use the production coordinator.
+static NSString *recordTestDir;
+static BOOL recordExists, recordDeleteFails, recordHold;
+static int recordTransfers, recordDeletes, recordCancels, recordHeads;
+static UInt32 recordRequestedOffset, recordFileID;
+static BOOL secondRecording;
+static void (^recordHeld)(int,id);
+static BOOL interruptAfterPrefix;
+static XCTestExpectation *recordCancelled;
+static void (^recordLateChunk)(NSDictionary *);
+@interface RWRecordingTestPeer : DHBleCommand
+@end
+@implementation RWRecordingTestPeer
++ (id)recordingPeer { return self; }
++ (void)downloadAllRecordFiles:(NSURL *)dir progress:(DHRecordProgress)p fileReady:(DHRecordFileReady)r finished:(DHRecordFinished)f {
+    [super downloadAllRecordFiles:dir progress:p fileReady:r finished:^(DHRecordDownloadStatus s,int c,NSDictionary *head){
+        f(s,c,head);
+        if (s==DHRecordDownloadCancelled) [recordCancelled fulfill];
+    }];
+}
++ (void)recordHead:(void(^)(int,id))f {
+    recordHeads++;
+    if (recordHold) { recordHeld=f; return; }
+    f(0,recordExists ? @{@"fileCount":@(secondRecording ? 2 : 1),@"fileCrc16":@0xbb3d,@"firstFile":@{@"fileId":@(recordFileID),@"fileSize":@9,@"timestamp":@1234,@"duration":@1}} : @{@"fileCount":@0});
+}
++ (void)recordStream:(UInt32)i offset:(UInt32)o chunk:(void(^)(NSDictionary *))chunk block:(void(^)(int,id))f {
+    recordTransfers++; recordRequestedOffset=o;
+    NSData *all=[@"123456789" dataUsingEncoding:NSUTF8StringEncoding];
+    if (interruptAfterPrefix) {
+        recordLateChunk=chunk; recordHeld=f;
+        chunk(@{@"fileId":@(i),@"fileSize":@9,@"chunkOffset":@0,@"chunkData":[all subdataWithRange:NSMakeRange(0,4)]});
+        return;
+    }
+    chunk(@{@"fileId":@(i),@"fileSize":@9,@"chunkOffset":@(o),@"chunkData":[all subdataWithRange:NSMakeRange(o,9-o)]}); f(0,@9);
+}
++ (void)cancelRecordStream { recordCancels++; }
++ (dispatch_block_t)enqueueRecordDelete:(UInt64)i block:(void(^)(int,id))f {
+    recordDeletes++;
+    if (i!=recordFileID || recordDeleteFails) f(-1,nil);
+    else { recordExists=secondRecording; secondRecording=NO; recordFileID++; f(0,@0); }
+    return nil;
+}
+@end
+@interface RWRecordingTestDownload : RWRecordingDownload
+@end
+@implementation RWRecordingTestDownload
++ (NSString *)directory { return recordTestDir; }
++ (Class)peer { return RWRecordingTestPeer.class; }
+@end
+@interface RWRecordingLifecyclePage : RecordingViewController
+@property NSUInteger refreshCount;
+@end
+@implementation RWRecordingLifecyclePage
+- (void)refresh { self.refreshCount++; [[self valueForKey:@"batch"] refresh]; }
+@end
+@interface RWRecordingDemoTests : XCTestCase
+@property RWRecordingTestDownload *batch;
+@end
+@implementation RWRecordingDemoTests
+- (void)setUp {
+    recordTestDir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [NSFileManager.defaultManager createDirectoryAtPath:recordTestDir withIntermediateDirectories:YES attributes:nil error:nil];
+    recordExists=YES; recordDeleteFails=recordHold=interruptAfterPrefix=NO; recordDeletes=recordTransfers=recordCancels=0;
+    recordRequestedOffset=UINT32_MAX; recordFileID=42; secondRecording=NO; self.batch=[RWRecordingTestDownload new]; [self.batch refresh];
+}
+- (void)tearDown {
+    [self.batch cancel]; recordHeld=nil; recordLateChunk=nil;
+    [NSFileManager.defaultManager removeItemAtPath:recordTestDir error:nil];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"42_9_bb3d.bin"];
+}
+- (NSString *)file:(NSString *)ext { return [recordTestDir stringByAppendingPathComponent:[@"42_9_bb3d" stringByAppendingPathExtension:ext]]; }
+- (void)runDownload {
+    XCTestExpectation *e=[self expectationWithDescription:@"batch finished"];
+    __weak RWRecordingDownload *batch=self.batch;
+    self.batch.changed=^{ if (!batch.busy) [e fulfill]; };
+    [self.batch start]; [self waitForExpectationsWithTimeout:4 handler:nil]; self.batch.changed=nil;
+}
+- (void)testManualStartResumeAndRetryOnlyDeletion {
+    XCTAssertEqual(recordTransfers,0);
+    [@"1234" writeToFile:[self file:@"part"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    recordDeleteFails=YES; [self runDownload];
+    XCTAssertEqual(recordRequestedOffset,4u);
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:[self file:@"bin"] encoding:NSUTF8StringEncoding error:nil],@"123456789");
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self file:@"part"]]);
+    recordDeleteFails=NO; [self runDownload];
+    XCTAssertEqual(recordTransfers,1); XCTAssertEqual(recordDeletes,2); XCTAssertEqual(self.batch.remaining,0);
+}
+- (void)testBadCompletedPartRestartsButBadCacheNeverDeletesDeviceFile {
+    [@"bad bytes" writeToFile:[self file:@"bin"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [self runDownload]; XCTAssertEqual(recordDeletes,0); XCTAssertEqual(recordTransfers,0);
+    [NSFileManager.defaultManager moveItemAtPath:[self file:@"bin"] toPath:[self file:@"part"] error:nil];
+    [self runDownload]; XCTAssertEqual(recordTransfers,1); XCTAssertEqual(recordRequestedOffset,0u); XCTAssertEqual(recordDeletes,1);
+}
+- (void)testConflictingCountRetriesOnlyOnceAndCancelledQueryDoesNothing {
+    recordHold=YES; [self.batch refresh]; [self.batch countPushed:2];
+    NSDictionary *old=@{@"fileCount":@0}; recordHeld(0,old); recordHeld(0,old);
+    XCTAssertTrue(self.batch.needsRefresh); XCTAssertFalse(self.batch.busy); XCTAssertNil(self.batch.head);
+    [self.batch refresh]; [self.batch cancel]; recordHeld(0,old); XCTAssertEqual(self.batch.remaining,-1);
+    recordHold=NO; [self.batch refresh]; XCTAssertFalse(self.batch.needsRefresh); XCTAssertEqual(self.batch.remaining,1);
+}
+- (void)testBatchMovesToNextFileAndReportsBothLocalURLsBeforeDeleting {
+    secondRecording=YES;
+    XCTestExpectation *done=[self expectationWithDescription:@"two recordings"];
+    NSMutableArray *files=[NSMutableArray array]; NSMutableArray *starts=[NSMutableArray array];
+    [RWRecordingTestPeer downloadAllRecordFiles:[NSURL fileURLWithPath:recordTestDir] progress:^(NSDictionary *head, UInt64 bytes) {
+        if (!bytes) [starts addObject:head[@"firstFile"][@"fileId"]];
+    } fileReady:^(NSDictionary *head, NSURL *file) {
+        XCTAssertEqual(recordDeletes,files.count);
+        [files addObject:file];
+        XCTAssertEqualObjects(head[@"fileCount"], files.count==1 ? @2 : @1);
+    } finished:^(DHRecordDownloadStatus s,int c,NSDictionary *failed) {
+        XCTAssertEqual(s,DHRecordDownloadCompleted); XCTAssertEqual(c,0); XCTAssertNil(failed);
+        XCTAssertEqualObjects(starts,(@[@42,@43])); XCTAssertEqual(recordDeletes,2); XCTAssertEqual(files.count,2u);
+        for (NSURL *file in files) XCTAssertEqualObjects([NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:NULL],@"123456789");
+        [done fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+- (void)testReadyCanCancelWithoutDeletingAndDuplicateStartDoesNotReplaceOwner {
+    XCTestExpectation *done=[self expectationWithDescription:@"cancel from ready"];
+    NSURL *dir=[NSURL fileURLWithPath:recordTestDir isDirectory:YES];
+    __block NSUInteger readyCount=0;
+    [RWRecordingTestPeer downloadAllRecordFiles:dir progress:^(NSDictionary *f,UInt64 bytes) {
+        XCTAssertEqualObjects(f[@"firstFile"][@"fileId"],@42);
+    } fileReady:^(NSDictionary *f,NSURL *url) {
+        XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:url.path]); readyCount++;
+        [RWRecordingTestPeer cancelRecordDownload];
+    } finished:^(DHRecordDownloadStatus s,int c,NSDictionary *failed){
+        XCTAssertEqual(s,DHRecordDownloadCancelled); XCTAssertNil(failed); XCTAssertEqual(readyCount,1u);
+        XCTAssertEqual(recordDeletes,0); [done fulfill];
+    }];
+    __block BOOL rejected=NO;
+    [RWRecordingTestPeer downloadAllRecordFiles:dir progress:^(NSDictionary *f,UInt64 n){XCTFail();}
+        fileReady:^(NSDictionary *f,NSURL *url){XCTFail();} finished:^(DHRecordDownloadStatus s,int c,NSDictionary *f){
+            rejected=YES; XCTAssertEqual(s,DHRecordDownloadFailed); XCTAssertEqual(c,SendState_DuplicateSend); XCTAssertNil(f);
+        }];
+    XCTAssertTrue(rejected); [self waitForExpectationsWithTimeout:3 handler:nil];
+}
+- (void)testRawOpusPlaysFixedFramesWithoutCreatingAnotherFile {
+    // Standard 20 ms Opus silence packet, padded to the device's fixed 40 bytes.
+    UInt8 frame[40]={0xfb,0x41,35,0xff,0xfe};
+    NSMutableData *raw=[NSMutableData data];
+    for (int i=0;i<35;i++) [raw appendBytes:frame length:sizeof frame];
+    NSString *path=[self file:@"bin"]; XCTAssertTrue([raw writeToFile:path atomically:YES]);
+    XCTestExpectation *e=[self expectationWithDescription:@"audio drained"];
+    RWRawRecordingPlayer *p=[RWRawRecordingPlayer new];
+    p.finished=^(BOOL ok){XCTAssertTrue(ok); [e fulfill];};
+    [p play:path]; [self waitForExpectationsWithTimeout:6 handler:nil]; [p stop];
+    XCTAssertEqual([NSFileManager.defaultManager contentsOfDirectoryAtPath:recordTestDir error:nil].count,1u);
+}
+- (void)startAndWaitForPrefix {
+    XCTestExpectation *e=[self expectationWithDescription:@"prefix written"];
+    self.batch.changed=^{ if (self.batch.percent==44) [e fulfill]; };
+    interruptAfterPrefix=YES; [self.batch start];
+    [self waitForExpectationsWithTimeout:3 handler:nil]; self.batch.changed=nil;
+}
+- (void)testLeavingMidTransferKeepsOnlyThePrefixAndIgnoresLateCallbacks {
+    [self startAndWaitForPrefix];
+    recordCancelled=[self expectationWithDescription:@"partial file closed"]; [self.batch cancel];
+    [self waitForExpectationsWithTimeout:3 handler:nil]; recordCancelled=nil;
+    XCTAssertEqual(recordCancels,1);
+    recordLateChunk(@{@"fileSize":@9,@"chunkOffset":@4,@"chunkData":[@"56789" dataUsingEncoding:NSUTF8StringEncoding]});
+    recordHeld(0,@9);
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:[self file:@"part"] encoding:NSUTF8StringEncoding error:nil],@"1234");
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self file:@"bin"]]); XCTAssertEqual(recordDeletes,0);
+    interruptAfterPrefix=NO; [self.batch refresh]; XCTAssertEqual(recordTransfers,1);
+    [self runDownload]; XCTAssertEqual(recordRequestedOffset,4u); XCTAssertEqual(recordDeletes,1);
+}
+- (void)testManualCancelWaitsForFinishedBeforeQueryAndContinue {
+    [self startAndWaitForPrefix]; int heads=recordHeads;
+    recordCancelled=[self expectationWithDescription:@"SDK released batch"];
+    [self.batch requestCancel]; [self.batch requestCancel]; [self.batch refresh]; [self.batch start];
+    XCTAssertTrue(self.batch.cancelling); XCTAssertTrue(self.batch.busy);
+    XCTAssertEqual(recordHeads,heads); XCTAssertEqual(recordCancels,1); XCTAssertEqual(recordTransfers,1);
+    [self waitForExpectationsWithTimeout:3 handler:nil]; recordCancelled=nil;
+    XCTAssertFalse(self.batch.cancelling); XCTAssertFalse(self.batch.busy); XCTAssertTrue(self.batch.retry);
+    XCTAssertEqual(recordHeads,heads+1);
+    interruptAfterPrefix=NO; [self runDownload]; XCTAssertEqual(recordRequestedOffset,4u);
+}
+- (void)testLeavingWhileManualCancellationPendingDoesNotRefreshOrCancelAgain {
+    [self startAndWaitForPrefix]; int heads=recordHeads;
+    recordCancelled=[self expectationWithDescription:@"SDK released after leaving"];
+    [self.batch requestCancel]; [self.batch cancel];
+    [self waitForExpectationsWithTimeout:3 handler:nil]; recordCancelled=nil;
+    XCTAssertEqual(recordHeads,heads); XCTAssertEqual(recordCancels,1);
+    XCTAssertFalse(self.batch.busy); XCTAssertFalse(self.batch.cancelling); XCTAssertNil(self.batch.head);
+}
+- (void)testBackgroundCancelsOnceAndForegroundDoesNotDownload {
+    RWRecordingLifecyclePage *page=[RWRecordingLifecyclePage new];
+    [page loadViewIfNeeded]; [page setValue:self.batch forKey:@"batch"];
+    [page viewWillAppear:NO];
+    NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+    [nc postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
+    NSUInteger queries=page.refreshCount;
+    [self startAndWaitForPrefix]; recordCancelled=[self expectationWithDescription:@"background download closed"];
+    [nc postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    [nc postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    [self waitForExpectationsWithTimeout:3 handler:nil]; recordCancelled=nil;
+    XCTAssertEqual(recordCancels,1);
+    recordLateChunk(@{@"fileSize":@9,@"chunkOffset":@4,@"chunkData":[@"56789" dataUsingEncoding:NSUTF8StringEncoding]});
+    recordHeld(0,@9);
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:[self file:@"part"] encoding:NSUTF8StringEncoding error:nil],@"1234");
+    XCTAssertEqual(recordDeletes,0);
+    [nc postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
+    XCTAssertEqual(page.refreshCount,queries+1); XCTAssertEqual(recordTransfers,1); XCTAssertTrue(self.batch.retry);
+    [page viewWillDisappear:NO];
+    [nc postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
+    XCTAssertEqual(page.refreshCount,queries+1);
+}
+- (void)testProgressTracksCurrentFileAndDistinguishesCompletionFromEmptyRefresh {
+    [self startAndWaitForPrefix];
+    XCTAssertEqual(self.batch.percent,44); XCTAssertTrue(self.batch.downloading);
+    [self.batch countPushed:2]; XCTAssertEqual(self.batch.remaining,2); XCTAssertEqual(self.batch.percent,44);
+    recordCancelled=[self expectationWithDescription:@"cancel completed"];
+    [self.batch cancel]; XCTAssertEqual(self.batch.percent,0);
+    [self waitForExpectationsWithTimeout:3 handler:nil]; recordCancelled=nil;
+    interruptAfterPrefix=NO; [self.batch refresh]; [self runDownload];
+    XCTAssertEqual(recordRequestedOffset,4u); XCTAssertEqual(self.batch.percent,0);
+    XCTAssertEqualObjects(self.batch.message,NSLocalizedString(@"Download complete",nil));
+    [self.batch refresh]; XCTAssertEqualObjects(self.batch.message,NSLocalizedString(@"No pending recordings",nil));
+}
+- (void)testPlaybackPageRequiresATapAndStopsWhenBackgrounded {
+    NSString *path=[self file:@"bin"]; XCTAssertTrue([[NSMutableData dataWithLength:400] writeToFile:path atomically:YES]);
+    UIViewController *page=[NSClassFromString(@"RWRecordingPlaybackController") new];
+    [page setValue:path forKey:@"path"]; [page loadViewIfNeeded]; [page viewWillAppear:NO];
+    UIButton *toggle=[page valueForKey:@"toggle"];
+    XCTAssertNotNil(toggle); XCTAssertTrue(toggle.enabled); XCTAssertFalse([[page valueForKey:@"playing"] boolValue]);
+    [toggle sendActionsForControlEvents:UIControlEventTouchUpInside]; XCTAssertTrue([[page valueForKey:@"playing"] boolValue]);
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    XCTAssertFalse([[page valueForKey:@"playing"] boolValue]);
+    [page viewWillDisappear:NO];
+}
+- (void)testPageListsOnlyCompletedLocalFilesNewestDateFirst {
+    NSString *older=[recordTestDir stringByAppendingPathComponent:@"99.bin"], *newer=[self file:@"bin"];
+    for (NSString *p in @[older,newer,[self file:@"part"]]) XCTAssertTrue([NSData.data writeToFile:p atomically:YES]);
+    [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:1]} ofItemAtPath:older error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:[recordTestDir stringByAppendingPathComponent:@"dir.bin"] withIntermediateDirectories:NO attributes:nil error:nil];
+    RWRecordingLifecyclePage *page=[RWRecordingLifecyclePage new]; [page loadViewIfNeeded]; [page setValue:self.batch forKey:@"batch"];
+    [page viewWillAppear:NO];
+    XCTAssertEqualObjects([page valueForKey:@"files"],(@[newer,older]));
+    [page viewWillDisappear:NO];
+}
+@end
 
 @interface NewHomeController (RriDemoTests)
 - (void)rebuildVisibleFunctionIndexes;

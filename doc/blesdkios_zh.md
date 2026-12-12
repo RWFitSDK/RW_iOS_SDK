@@ -31,28 +31,12 @@
 
 要想使用 RW BLE SDK for iOS 开发项目，您需要安装Xcode.
 
-**第2步: 手动部署添加依赖库**
+**第2步: 添加 SDK**
 
-根据所需 OTA 功能选择一个 SDK 版本，不要同时引入多个版本。各版本的文件名均为 `DHBleSDK.xcframework`，请按所选版本获取对应文件：
-
-| 版本 | 适用场景 | 额外依赖 |
-| ---- | -------- | -------- |
-| basic | 不使用 Nordic OTA | 无新增 OTA 依赖 |
-| nordic | 需要 Nordic 平台 OTA 升级 | `iOSMcuManagerLibrary` |
-
-手动添加`DHBleSDK.xcframework`到工程；Xcode会根据运行目标自动选择真机或模拟器版本。该SDK为静态库，请在Target的`Frameworks, Libraries, and Embedded Content`中设置为`Do Not Embed`。
-
-
-**nordic：** 在 Xcode 的 `File → Add Package Dependencies…` 中添加：
-
-```text
-https://github.com/nordicsemi/IOS-nRF-Connect-Device-Manager
-```
-
-选择 `Exact Version`：`1.14.7`，将产品 `iOSMcuManagerLibrary` 添加到应用 Target。`SwiftCBOR`、`ZIPFoundation` 等间接依赖由 Swift Package Manager 自动解析，无需另行添加相同库的二进制文件。
+将 `DHBleSDK.xcframework` 添加到工程，Xcode 会根据运行目标自动选择真机或模拟器版本。该 SDK 为静态库，请在 Target 的 `Frameworks, Libraries, and Embedded Content` 中将其设置为 `Do Not Embed`。
 
 > [!TIP]
-> basic 不因 SDK 本身而需要 ZIPFoundation。若保留 Demo 的日志压缩分享功能，则需额外引入 ZIPFoundation；使用 Nordic 版本时可复用同一依赖。
+> 若保留 Demo 的日志压缩分享功能，请保留 Demo 自己的 ZIPFoundation 依赖。
 
 ![addlibpng](./Image/6314538e-82b5-4ccc-9103-724ab4b67647.png)
 
@@ -2513,11 +2497,6 @@ GET https://ruiwo168.com/api/device/getOtaListByModel?model=<deviceModel>
 
 `+(void)ringOtaWithFileData:(NSData *)fileData block:(void(^)(int code, CGFloat progress, id data))block`
 
-> [!TIP]
-> **固件文件：** Nordic 平台请将完整 ZIP 固件包读取为 `NSData` 后传入，无需自行解压；其它平台请传入对应固件文件的数据。
->
-> **SDK 选择：** Nordic OTA 需使用 `nordic` 版本，并添加对应依赖。各版本的依赖配置参见“第2步：手动部署添加依赖库”。
-
 参数说明:
 
 | 参数     | 类型   | 说明         |
@@ -3191,6 +3170,10 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
 
 ## SDK修订记录
 
+**V2.0.0_261212** (2026.12.12)
+
+- 简化 OTA 升级接入，统一使用 `DHBleSDK.xcframework`，无需额外添加升级依赖。
+
 **V2.0.0_261130** (2026.11.30)
 
 - 新增 RRI 采集与历史读取，功能属性为 `isSupportSensorRawRRI`；`rriDataList` 中的 RRI 值以毫秒为单位。
@@ -3234,7 +3217,7 @@ tModeSetModel.interval = 60; // 推荐监测间隔：60分钟
 
 - 添加扫描结果充电状态 `DHPeripheralModel.batteryStatus`(3.1.1)
 - 添加自定义震动控制接口 `controlVibration`(3.2.1.31)，功能配置表添加`isSupportVibrationControl`
-- 新增 Nordic 平台 OTA 升级支持，通过 `ringOtaWithFileData` 传入 ZIP 固件包数据(3.2.3.2)
+- 扩展 OTA 升级支持的设备范围（3.2.3.2）。
 
 **V2.0.0_260922** (2026.09.22)
 

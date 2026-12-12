@@ -1,338 +1,294 @@
 #import "RecordingViewController.h"
+#import "RWRecordingDownload.h"
+#import "RWRawRecordingPlayer.h"
 #import <DHBleSDK/DHBleCommand.h>
 #import <DHBleSDK/DHBleCommandEnums.h>
 
-@interface RecordingViewController () <UITableViewDataSource, UITableViewDelegate>
-@property (nonatomic, strong) UILabel *statusLabel;
-@property (nonatomic, strong) UILabel *resultLabel;
-@property (nonatomic, strong) UIButton *recordButton;
-@property (nonatomic, strong) NSArray<UIButton *> *commandButtons;
-@property (nonatomic, strong) UITableView *tableView;
-@property (nonatomic, copy) NSArray<NSDictionary *> *fileList;
-@property (nonatomic, copy) NSArray<NSString *> *localFiles;
-@property (nonatomic, assign) BOOL isRecording;
-@property (nonatomic, assign) BOOL statusKnown;
-@property (nonatomic, assign) BOOL busy;
+#define TXT(key) NSLocalizedString(key,nil)
+@interface RWRecordingPlaybackController : UIViewController
+@property (nonatomic, copy) NSString *path;
 @end
-
-@implementation RecordingViewController
-
+@implementation RWRecordingPlaybackController {
+    RWRawRecordingPlayer *_player;
+    UIButton *_toggle;
+    UILabel *_state;
+    BOOL _playing;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = NSLocalizedString(@"rw_recording", nil);
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    self.fileList = @[];
-    [self setupUI];
-    [self reloadLocalFiles];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleProtocolPush:) name:BluetoothNotificationProtocolPush object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(connectionChanged:) name:BluetoothNotificationConnectStateChange object:nil];
-    [self queryStatus];
+    self.title=TXT(@"Play original"); self.view.backgroundColor=UIColor.systemBackgroundColor;
+    UILabel *file=[UILabel new]; file.numberOfLines=0; file.text=self.path.lastPathComponent;
+    _state=[UILabel new]; _toggle=[UIButton buttonWithType:UIButtonTypeSystem];
+    [_toggle addTarget:self action:@selector(togglePlayback) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[file,_state,_toggle]];
+    stack.axis=UILayoutConstraintAxisVertical; stack.spacing=12; [self.view addSubview:stack];
+    [stack mas_makeConstraints:^(MASConstraintMaker *m){ m.top.equalTo(self.view.mas_safeAreaLayoutGuideTop).offset(16); m.left.equalTo(self.view.mas_safeAreaLayoutGuideLeft).offset(16); m.right.equalTo(self.view.mas_safeAreaLayoutGuideRight).offset(-16); }];
+    _player=[RWRawRecordingPlayer new]; __weak typeof(self) weakSelf=self;
+    _player.finished=^(BOOL ok){ [weakSelf showPlaying:NO status:ok ? @"Ready" : @"Cannot play this recording"]; };
+    BOOL exists=[NSFileManager.defaultManager fileExistsAtPath:self.path]; _toggle.enabled=exists;
+    [self showPlaying:NO status:exists ? @"Ready" : @"Recording file not found"];
 }
-
-- (void)dealloc {
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stopPlayback:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    if (self.view.window.windowScene) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stopPlayback:) name:UISceneDidEnterBackgroundNotification object:self.view.window.windowScene];
 }
-
-- (UIButton *)buttonWithKey:(NSString *)key action:(SEL)action {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:NSLocalizedString(key, nil) forState:UIControlStateNormal];
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [button mas_makeConstraints:^(MASConstraintMaker *make) {
-        make.height.mas_greaterThanOrEqualTo(44);
-    }];
-    return button;
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated]; [NSNotificationCenter.defaultCenter removeObserver:self]; [self stopPlayback:nil];
 }
-
-- (void)setupUI {
-    self.statusLabel = [[UILabel alloc] init];
-    self.statusLabel.numberOfLines = 0;
-    self.statusLabel.font = [UIFont systemFontOfSize:16];
-    self.statusLabel.text = NSLocalizedString(@"rw_record_querying", nil);
-    self.resultLabel = [[UILabel alloc] init];
-    self.resultLabel.numberOfLines = 0;
-    self.resultLabel.font = [UIFont systemFontOfSize:13];
-    self.resultLabel.textColor = UIColor.secondaryLabelColor;
-    self.resultLabel.text = NSLocalizedString(@"rw_record_file_hint", nil);
-    self.recordButton = [self buttonWithKey:@"rw_record_start" action:@selector(toggleRecording)];
-    UIButton *query = [self buttonWithKey:@"rw_record_query" action:@selector(queryStatus)];
-    UIButton *list = [self buttonWithKey:@"rw_record_list" action:@selector(loadFileList)];
-    UIButton *format = [self buttonWithKey:@"rw_record_format" action:@selector(confirmFormat)];
-    [format setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
-    self.commandButtons = @[self.recordButton, query, list, format];
-    UIStackView *firstRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.recordButton, query]];
-    UIStackView *secondRow = [[UIStackView alloc] initWithArrangedSubviews:@[list, format]];
-    firstRow.distribution = secondRow.distribution = UIStackViewDistributionFillEqually;
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusLabel, firstRow, secondRow, self.resultLabel]];
-    header.axis = UILayoutConstraintAxisVertical;
-    header.spacing = 8;
-    [self.view addSubview:header];
-    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
-    self.tableView.dataSource = self;
-    self.tableView.delegate = self;
-    self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 72;
-    [self.view addSubview:self.tableView];
-    [header mas_makeConstraints:^(MASConstraintMaker *make) {
-        make.top.equalTo(self.view.mas_safeAreaLayoutGuideTop).offset(12);
-        make.left.equalTo(self.view.mas_safeAreaLayoutGuideLeft).offset(20);
-        make.right.equalTo(self.view.mas_safeAreaLayoutGuideRight).offset(-20);
-    }];
-    [self.tableView mas_makeConstraints:^(MASConstraintMaker *make) {
-        make.top.equalTo(header.mas_bottom).offset(8);
-        make.left.equalTo(self.view.mas_safeAreaLayoutGuideLeft);
-        make.right.equalTo(self.view.mas_safeAreaLayoutGuideRight);
-        make.bottom.equalTo(self.view.mas_safeAreaLayoutGuideBottom);
-    }];
+- (void)showPlaying:(BOOL)playing status:(NSString *)key {
+    _playing=playing; _state.text=TXT(key); [_toggle setTitle:TXT(playing ? @"Stop playback":@"Play original") forState:UIControlStateNormal];
 }
-
-- (void)setBusy:(BOOL)busy {
-    _busy = busy;
-    [self updateButtons];
+- (void)togglePlayback {
+    if (_playing) { [self stopPlayback:nil]; return; }
+    [self showPlaying:YES status:@"Playing original"]; [_player play:self.path];
 }
-
-- (void)updateButtons {
-    BOOL enabled = !self.busy && [DHBleCentralManager isConnected];
-    for (UIButton *button in self.commandButtons) button.enabled = enabled;
-    self.recordButton.enabled = enabled && self.statusKnown;
+- (void)stopPlayback:(NSNotification *)note {
+    if (_playing) { [_player stop]; [self showPlaying:NO status:@"Ready"]; }
 }
+@end
 
-// 一次只执行一个页面操作，避免重复下载覆盖 SDK 当前文件传输回调。
-- (BOOL)beginOperation {
-    if (self.busy) return NO;
-    if (![DHBleCentralManager isConnected]) {
-        self.resultLabel.text = NSLocalizedString(@"rw_record_disconnected", nil);
-        return NO;
+@interface RecordingViewController () <UITableViewDataSource,UITableViewDelegate>
+@end
+@implementation RecordingViewController {
+    RWRecordingDownload *_batch;
+    UILabel *_status, *_first, *_message, *_stats;
+    UIButton *_record, *_real, *_refresh, *_download, *_format;
+    UIProgressView *_progress;
+    UIStackView *_header;
+    UITableView *_table;
+    NSArray<NSString *> *_files;
+    NSString *_listed;
+    NSDictionary *_device;
+    BOOL _visible, _controlBusy, _queryingStatus, _formatting;
+    int _statusError;
+    NSUInteger _epoch, _packets, _bytes;
+}
+- (UILabel *)label {
+    UILabel *l=[UILabel new]; l.numberOfLines=0; l.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; return l;
+}
+- (UIButton *)button:(NSString *)title action:(SEL)action {
+    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; [b setTitle:TXT(title) forState:UIControlStateNormal];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; return b;
+}
+- (UIStackView *)row:(NSArray *)buttons {
+    UIStackView *s=[[UIStackView alloc] initWithArrangedSubviews:buttons]; s.distribution=UIStackViewDistributionFillEqually;
+    [s.heightAnchor constraintGreaterThanOrEqualToConstant:42].active=YES; return s;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.title=TXT(@"rw_recording"); self.view.backgroundColor=UIColor.systemBackgroundColor;
+    self.navigationItem.largeTitleDisplayMode=UINavigationItemLargeTitleDisplayModeNever;
+    _batch=[RWRecordingDownload new];
+    __weak typeof(self) weakSelf=self;
+    _batch.changed=^{ [weakSelf render]; };
+    _status=[self label]; _first=[self label]; _message=[self label]; _stats=[self label];
+    _record=[self button:@"rw_record_start" action:@selector(toggle:)];
+    _real=[self button:@"Realtime recording" action:@selector(toggle:)];
+    _refresh=[self button:@"Refresh" action:@selector(refresh)];
+    _download=[self button:@"rw_record_download" action:@selector(download)];
+    _format=[self button:@"rw_record_format" action:@selector(format)];
+    _format.tintColor=UIColor.systemRedColor;
+    _stats.text=TXT(@"Waiting for realtime audio");
+    _progress=[[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    _header=[[UIStackView alloc] initWithArrangedSubviews:@[_status,[self row:@[_record,_format]],[self row:@[_real]],_stats,_first,
+        [self row:@[_refresh,_download]],_message,_progress]];
+    _header.axis=UILayoutConstraintAxisVertical; _header.spacing=5;
+    _header.layoutMarginsRelativeArrangement=YES; _header.layoutMargins=UIEdgeInsetsMake(8,16,12,16);
+    _table=[[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    _table.dataSource=self; _table.delegate=self; [self.view addSubview:_table];
+    _table.tableHeaderView=_header;
+    [_table mas_makeConstraints:^(MASConstraintMaker *m){m.top.equalTo(self.view.mas_safeAreaLayoutGuideTop);m.left.right.equalTo(self.view);m.bottom.equalTo(self.view.mas_safeAreaLayoutGuideBottom);}];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews]; CGFloat w=_table.bounds.size.width;
+    if (!w) return;
+    CGFloat h=ceil([_header systemLayoutSizeFittingSize:CGSizeMake(w,0) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height);
+    if (_header.frame.size.height!=h || _header.frame.size.width!=w) { _header.frame=CGRectMake(0,0,w,h); _table.tableHeaderView=_header; }
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(push:) name:BluetoothNotificationProtocolPush object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(connection:) name:BluetoothNotificationConnectStateChange object:nil];
+    NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [nc addObserver:self selector:@selector(foreground:) name:UIApplicationWillEnterForegroundNotification object:nil];
+    if (self.view.window.windowScene) {
+        [nc addObserver:self selector:@selector(background:) name:UISceneDidEnterBackgroundNotification object:self.view.window.windowScene];
+        [nc addObserver:self selector:@selector(foreground:) name:UISceneWillEnterForegroundNotification object:self.view.window.windowScene];
     }
-    self.busy = YES;
-    self.resultLabel.text = NSLocalizedString(@"rw_record_processing", nil);
-    return YES;
+    if (UIApplication.sharedApplication.applicationState!=UIApplicationStateBackground) [self foreground:nil];
 }
-
-- (void)connectionChanged:(NSNotification *)notification {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (![DHBleCentralManager isConnected]) {
-            self.statusKnown = NO;
-            self.busy = NO;
-            self.fileList = @[];
-            self.statusLabel.text = NSLocalizedString(@"rw_record_disconnected", nil);
-            self.resultLabel.text = self.statusLabel.text;
-            [self.tableView reloadData];
-        } else {
-            [self updateButtons];
-        }
-    });
+- (void)foreground:(NSNotification *)note {
+    if (_visible) return;
+    _visible=YES; [self reloadFiles];
+    [self refresh];
 }
-
-- (void)showResult:(BOOL)success code:(int)code {
-    self.busy = NO;
-    self.resultLabel.text = success ? NSLocalizedString(@"rw_record_success", nil) :
-        [NSString stringWithFormat:NSLocalizedString(@"rw_record_failed", nil), code ?: -1];
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated]; [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self background:nil];
 }
-
-- (void)updateStatus:(NSDictionary *)info {
-    self.statusKnown = YES;
-    self.isRecording = [info[@"isRecording"] boolValue];
-    self.statusLabel.text = [NSString stringWithFormat:NSLocalizedString(@"rw_record_status", nil),
-        NSLocalizedString(self.isRecording ? @"rw_record_active" : @"rw_record_idle", nil),
-        [info[@"duration"] integerValue],
-        [NSByteCountFormatter stringFromByteCount:[info[@"remainingCapacity"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile],
-        [NSByteCountFormatter stringFromByteCount:[info[@"totalCapacity"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];
-    [self.recordButton setTitle:NSLocalizedString(self.isRecording ? @"rw_record_stop" : @"rw_record_start", nil) forState:UIControlStateNormal];
-    self.recordButton.tintColor = self.isRecording ? UIColor.systemRedColor : UIColor.systemBlueColor;
-    [self updateButtons];
+- (void)background:(NSNotification *)note {
+    if (!_visible) return;
+    _visible=NO; ++_epoch;
+    [_batch cancel]; _queryingStatus=_controlBusy=_formatting=NO; _device=nil;
 }
-
-- (void)handleProtocolPush:(NSNotification *)notification {
-    if ([notification.userInfo[@"dataType"] unsignedIntegerValue] != DHDevicePushTypeRecordStatus) return;
-    NSDictionary *info = notification.userInfo[@"dataValue"];
+- (void)connection:(NSNotification *)n {
+    if (!_visible) return;
+    if (![DHBleCentralManager isConnected]) {
+        ++_epoch; [_batch cancel]; _device=nil; _queryingStatus=_controlBusy=_formatting=NO; [self render];
+    } else [self refresh];
+}
+- (void)push:(NSNotification *)n {
+    if (!_visible) return;
+    NSDictionary *info=n.userInfo[@"dataValue"]; NSInteger type=[n.userInfo[@"dataType"] integerValue];
     if (![info isKindOfClass:NSDictionary.class]) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ [self updateStatus:info]; });
+    if (type==DHDevicePushTypeRecordStatus) {
+        _device=info;
+        if (info[@"fileCount"]) [_batch countPushed:[info[@"fileCount"] integerValue]];
+        [self render];
+    } else if (type==DHDevicePushTypeRecordRealtimeData) {
+        _packets++; _bytes+=[info[@"audioData"] length];
+        [self showStats:info[@"sequence"]];
+    }
 }
-
+- (void)showStats:(NSNumber *)sequence {
+    _stats.text=[NSString stringWithFormat:TXT(@"Realtime: %lu packets · %lu bytes · sequence %@"),(unsigned long)_packets,(unsigned long)_bytes,sequence ?: @"—"];
+    [self.view setNeedsLayout];
+}
 - (void)queryStatus {
-    if (![self beginOperation]) return;
-    __weak typeof(self) weakSelf = self;
-    [DHBleCommand getRecordStatus:^(int code, id data) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            BOOL success = code == 0 && [data isKindOfClass:NSDictionary.class];
-            if (success) [weakSelf updateStatus:data];
-            [weakSelf showResult:success code:code];
-        });
+    if (_queryingStatus || ![DHBleCentralManager isConnected]) return;
+    _queryingStatus=YES; _statusError=0; [self render];
+    NSUInteger t=_epoch;
+    [DHBleCommand getRecordStatus:^(int code,id data){
+        if (t!=self->_epoch || !self->_visible) return;
+        if (!code && [data isKindOfClass:NSDictionary.class]) self->_device=data;
+        else { self->_device=nil; self->_statusError=code ?: -1; }
+        self->_queryingStatus=NO;
+        [self render];
     }];
 }
-
-- (void)toggleRecording {
-    if (!self.statusKnown || ![self beginOperation]) return;
-    __weak typeof(self) weakSelf = self;
-    [DHBleCommand recordControl:!self.isRecording block:^(int code, id data) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            BOOL success = code == 0 && [data isKindOfClass:NSNumber.class] && [data intValue] == 0;
-            [weakSelf showResult:success code:code ?: ([data isKindOfClass:NSNumber.class] ? [data intValue] : -1)];
-            if (success) [weakSelf queryStatus];
-        });
-    }];
+- (void)refresh {
+    if ([DHBleCentralManager isConnected]) { [self queryStatus]; [_batch refresh]; }
+    [self render];
 }
-
-- (void)loadFileList {
-    if (![self beginOperation]) return;
-    __weak typeof(self) weakSelf = self;
-    [DHBleCommand getRecordFileList:^(int code, id data) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            BOOL success = code == 0 && [data isKindOfClass:NSArray.class];
-            if (success) {
-                weakSelf.fileList = data;
-                [weakSelf.tableView reloadData];
-            }
-            [weakSelf showResult:success code:code];
-        });
-    }];
+- (void)download {
+    if (_batch.isDownloading) [_batch requestCancel];
+    else [_batch start];
 }
-
-- (void)confirmFormat {
-    [self confirmDeleteWithMessage:NSLocalizedString(@"rw_record_format_warning", nil) action:^{
-        if (![self beginOperation]) return;
-        __weak typeof(self) weakSelf = self;
-        [DHBleCommand formatRecordStorage:^(int code, id data) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                BOOL success = code == 0 && [data isKindOfClass:NSNumber.class] && [data intValue] == 0;
-                [weakSelf showResult:success code:code ?: ([data isKindOfClass:NSNumber.class] ? [data intValue] : -1)];
-                if (success) { weakSelf.fileList = @[]; [weakSelf.tableView reloadData]; [weakSelf queryStatus]; }
-            });
+- (void)toggle:(UIButton *)sender {
+    if (_controlBusy || !_device) return;
+    _controlBusy=YES; [self render]; NSUInteger t=_epoch;
+    BOOL start=![_device[@"isRecording"] boolValue];
+    void (^done)(int,id)=^(int code,id data){
+        if (t!=self->_epoch) return;
+        self->_controlBusy=NO; [self render];
+        if (code) [self notice:[NSString stringWithFormat:TXT(@"rw_record_failed"),code]];
+        [self queryStatus];
+    };
+    BOOL realtime=(sender==_real);
+    if (realtime && start) { _packets=_bytes=0; [self showStats:nil]; }
+    if (realtime) [DHBleCommand recordRealtimeControl:start block:done];
+    else [DHBleCommand recordControl:start block:done];
+}
+- (void)render {
+    if (!_visible) return;
+    BOOL connected=[DHBleCentralManager isConnected], recording=[_device[@"isRecording"] boolValue], realtime=[_device[@"realtime"] boolValue];
+    _status.text=!connected ? TXT(@"rw_record_disconnected") : !_device ? TXT(@"rw_record_querying") :
+        [NSString stringWithFormat:TXT(@"rw_record_status"),TXT(recording ? @"rw_record_active":@"rw_record_idle"),
+         [_device[@"duration"] integerValue],[self size:_device[@"remainingCapacity"]],[self size:_device[@"totalCapacity"]]];
+    if (connected && !_device && _statusError) _status.text=[NSString stringWithFormat:TXT(@"rw_record_failed"),_statusError];
+    if (recording && [_device[@"startTime"] doubleValue]>0) _status.text=[_status.text stringByAppendingFormat:@" · %@",[self date:_device[@"startTime"]]];
+    if (_device && connected) _status.text=[_status.text stringByAppendingFormat:@"\n%@",TXT(recording && realtime ? @"Mode: realtime recording":@"Mode: file recording")];
+    [_record setTitle:TXT(recording ? @"rw_record_stop":@"rw_record_start") forState:UIControlStateNormal];
+    [_real setTitle:TXT(recording && realtime ? @"Stop realtime":@"Realtime recording") forState:UIControlStateNormal];
+    _record.enabled=connected && _device && !_controlBusy && !_formatting;
+    _real.enabled=connected && _device && !_controlBusy && !_formatting && !(recording && !realtime);
+    _format.enabled=connected && !_batch.busy && !_formatting;
+    _refresh.enabled=connected && !_formatting && !_queryingStatus && !_batch.isCancelling && (!_batch.busy || _batch.isDownloading);
+    _download.enabled=!_batch.isCancelling && (_batch.isDownloading || (_format.enabled && _batch.head && _batch.remaining>0 && !_batch.needsRefresh));
+    [_download setTitle:TXT(_batch.isCancelling ? @"Cancelling download…" : _batch.isDownloading ? @"Cancel download" : (_batch.retry ? @"Continue download":@"rw_record_download")) forState:UIControlStateNormal];
+    NSDictionary *f=_batch.head;
+    _first.text=[NSString stringWithFormat:TXT(@"Pending on device: %@"),_batch.remaining<0 ? @"—":@(_batch.remaining).stringValue];
+    if (_batch.isDownloading && f) _first.text=[_first.text stringByAppendingString:TXT(@" (including current recording)")];
+    if (f) _first.text=[_first.text stringByAppendingFormat:@"\nID: %@ · %@ · %@ s · %@",f[@"fileId"],[self date:f[@"timestamp"]],f[@"duration"],[self size:f[@"fileSize"]]];
+    _message.text=connected ? _batch.message : TXT(@"rw_record_disconnected");
+    _progress.progress=_batch.percent/100.f; [self.view setNeedsLayout];
+    NSString *published=(_batch.protectedPath && [NSFileManager.defaultManager fileExistsAtPath:_batch.protectedPath]) ? _batch.protectedPath : nil;
+    if (published && ![_listed isEqual:published]) [self reloadFiles];
+    _listed=published;
+}
+- (NSString *)size:(NSNumber *)n { return [NSByteCountFormatter stringFromByteCount:n.longLongValue countStyle:NSByteCountFormatterCountStyleFile]; }
+- (NSString *)date:(NSNumber *)n { return n.doubleValue>0 ? [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:n.doubleValue] dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterMediumStyle] : @"—"; }
+- (void)reloadFiles {
+    NSMutableDictionary<NSString *,NSDate *> *dates=[NSMutableDictionary dictionary];
+    NSString *dir=[_batch.class directory];
+    for (NSString *s in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+        if (![s.pathExtension isEqual:@"bin"]) continue;
+        NSString *p=[dir stringByAppendingPathComponent:s]; NSDictionary *a=[NSFileManager.defaultManager attributesOfItemAtPath:p error:nil];
+        if ([a.fileType isEqual:NSFileTypeRegular]) dates[p]=a.fileModificationDate ?: NSDate.distantPast;
+    }
+    _files=[dates.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){
+        NSComparisonResult order=[dates[b] compare:dates[a]]; return order ?: [b localizedStandardCompare:a];
+    }];
+    [_table reloadData];
+}
+- (NSInteger)tableView:(UITableView *)v numberOfRowsInSection:(NSInteger)section { return _files.count; }
+- (NSString *)tableView:(UITableView *)v titleForHeaderInSection:(NSInteger)section { return TXT(@"rw_record_local_files"); }
+- (UITableViewCell *)tableView:(UITableView *)v cellForRowAtIndexPath:(NSIndexPath *)index {
+    UITableViewCell *c=[v dequeueReusableCellWithIdentifier:@"file"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"file"];
+    NSString *p=_files[index.row]; NSDictionary *a=[NSFileManager.defaultManager attributesOfItemAtPath:p error:nil];
+    NSNumber *duration=[NSUserDefaults.standardUserDefaults objectForKey:p.lastPathComponent] ?: @(a.fileSize/2000);
+    c.textLabel.text=[NSString stringWithFormat:@"%@ · %@ s · %@",[self date:@(a.fileModificationDate.timeIntervalSince1970)],duration,[self size:a[NSFileSize]]];
+    c.detailTextLabel.text=p.lastPathComponent; c.accessoryType=UITableViewCellAccessoryDisclosureIndicator; return c;
+}
+- (void)tableView:(UITableView *)v didSelectRowAtIndexPath:(NSIndexPath *)index {
+    [v deselectRowAtIndexPath:index animated:YES]; NSString *p=_files[index.row];
+    UIAlertController *s=[UIAlertController alertControllerWithTitle:p.lastPathComponent message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [s addAction:[UIAlertAction actionWithTitle:TXT(@"Play original") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        RWRecordingPlaybackController *player=[RWRecordingPlaybackController new]; player.path=p;
+        [self.navigationController pushViewController:player animated:YES];
+    }]];
+    UIView *source=[v cellForRowAtIndexPath:index];
+    [s addAction:[UIAlertAction actionWithTitle:TXT(@"Share original .bin") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:p]] applicationActivities:nil];
+        [self present:share source:source];
+    }]];
+    if (![_batch.protectedPath isEqual:p]) [s addAction:[UIAlertAction actionWithTitle:TXT(@"rw_record_delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
+        [self confirm:TXT(@"Delete local recording?") action:^{
+            if ([self->_batch.protectedPath isEqual:p]) return;
+            NSError *err=nil;
+            if (![NSFileManager.defaultManager removeItemAtPath:p error:&err]) [self notice:err.localizedDescription];
+            else [NSUserDefaults.standardUserDefaults removeObjectForKey:p.lastPathComponent];
+            [self reloadFiles];
+        }];
+    }]];
+    [s addAction:[UIAlertAction actionWithTitle:TXT(@"rw_record_cancel") style:UIAlertActionStyleCancel handler:nil]]; [self present:s source:source];
+}
+- (void)present:(UIViewController *)screen source:(UIView *)v {
+    screen.popoverPresentationController.sourceView=v ?: self.view; screen.popoverPresentationController.sourceRect=(v ?: self.view).bounds;
+    [self presentViewController:screen animated:YES completion:nil];
+}
+- (void)format {
+    [self confirm:TXT(@"rw_record_format_warning") action:^{
+        if (self->_batch.busy || self->_formatting) return;
+        NSUInteger t=self->_epoch; self->_formatting=YES; [self render];
+        [DHBleCommand formatRecordStorage:^(int code,id data){
+            if (t!=self->_epoch) return;
+            self->_formatting=NO;
+            if (code || ![data isKindOfClass:NSNumber.class] || [data integerValue]) [self notice:TXT(@"Format failed")];
+            [self refresh];
         }];
     }];
 }
-
-- (NSString *)recordingDirectory {
-    return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"Recording"];
+- (void)confirm:(NSString *)text action:(dispatch_block_t)action {
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:nil message:text preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:TXT(@"rw_record_cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:TXT(@"rw_record_confirm") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){action();}]];
+    [self presentViewController:a animated:YES completion:nil];
 }
-
-- (void)reloadLocalFiles {
-    NSMutableArray *files = [NSMutableArray array];
-    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self recordingDirectory] error:nil]) {
-        if ([name.pathExtension.lowercaseString isEqualToString:@"opus"]) [files addObject:[[self recordingDirectory] stringByAppendingPathComponent:name]];
-    }
-    self.localFiles = [files sortedArrayUsingSelector:@selector(compare:)];
-    [self.tableView reloadData];
+- (void)notice:(NSString *)text {
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:nil message:text preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:TXT(@"rw_record_confirm") style:UIAlertActionStyleDefault handler:nil]];
+    if (!self.presentedViewController) [self presentViewController:a animated:YES completion:nil];
 }
-
-- (void)downloadFile:(NSDictionary *)item {
-    if (![self beginOperation]) return;
-    __weak typeof(self) weakSelf = self;
-    UInt32 fileId = [item[@"fileId"] unsignedIntValue];
-    [DHBleCommand transferRecordFile:fileId block:^(int code, id data) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) self = weakSelf;
-            if (!self) return;
-            BOOL success = code == 0 && [data isKindOfClass:NSData.class];
-            NSError *error = nil;
-            if (success) {
-                NSString *directory = [self recordingDirectory];
-                success = [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&error];
-                // SDK 已将原始录音封装为 Ogg Opus，直接保存，无需 AI 或解码库。
-                // 文件名使用录音时间戳(SDK已转Unix秒); 设备未提供时回退下载时刻。
-                long long recordTimestamp = [item[@"timestamp"] longLongValue];
-                if (recordTimestamp <= 0) recordTimestamp = (long long)NSDate.date.timeIntervalSince1970;
-                NSString *name = [NSString stringWithFormat:@"%u_%@_%lld.opus", fileId, item[@"duration"], recordTimestamp];
-                NSString *path = [directory stringByAppendingPathComponent:name];
-                if (success) success = [data writeToFile:path options:NSDataWritingAtomic error:&error];
-                if (success) NSLog(@"Recording saved: %@ (%lu bytes)", path, (unsigned long)[data length]);
-            }
-            [self showResult:success code:code];
-            if (error) self.resultLabel.text = error.localizedDescription;
-            if (success) { self.resultLabel.text = NSLocalizedString(@"rw_record_saved", nil); [self reloadLocalFiles]; }
-        });
-    } progressBlock:^(int code, CGFloat progress, id data) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (weakSelf.busy) weakSelf.resultLabel.text = [NSString stringWithFormat:NSLocalizedString(@"rw_record_progress", nil), progress * 100];
-        });
-    }];
-}
-
-- (void)deleteDeviceFile:(UInt32)fileId {
-    if (![self beginOperation]) return;
-    __weak typeof(self) weakSelf = self;
-    [DHBleCommand deleteRecordFile:fileId block:^(int code, id data) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            BOOL success = code == 0 && [data isKindOfClass:NSNumber.class] && [data intValue] == 0;
-            [weakSelf showResult:success code:code ?: ([data isKindOfClass:NSNumber.class] ? [data intValue] : -1)];
-            if (success) [weakSelf loadFileList];
-        });
-    }];
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return section == 0 ? self.fileList.count : self.localFiles.count; }
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return NSLocalizedString(section == 0 ? @"rw_record_device_files" : @"rw_record_local_files", nil);
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"RecordingFile"];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"RecordingFile"];
-    cell.textLabel.numberOfLines = cell.detailTextLabel.numberOfLines = 0;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    if (indexPath.section == 0) {
-        NSDictionary *item = self.fileList[indexPath.row];
-        // 文件列表保留设备时间：从 2000 年起计秒，转换方式沿用 RingRecording。
-        NSTimeInterval timestamp = [item[@"timestamp"] doubleValue];
-        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-        formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
-        cell.textLabel.text = [NSString stringWithFormat:@"ID: %@  %@", item[@"fileId"], [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:timestamp]]];
-        cell.detailTextLabel.text = [NSString stringWithFormat:NSLocalizedString(@"rw_record_file_detail", nil), [item[@"duration"] integerValue],
-            [NSByteCountFormatter stringFromByteCount:[item[@"fileSize"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];
-    } else {
-        NSString *path = self.localFiles[indexPath.row];
-        cell.textLabel.text = path.lastPathComponent;
-        cell.detailTextLabel.text = [NSByteCountFormatter stringFromByteCount:[[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileSize] countStyle:NSByteCountFormatterCountStyleFile];
-    }
-    return cell;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.busy && indexPath.section == 0) return;
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    UIView *source = [tableView cellForRowAtIndexPath:indexPath];
-    if (indexPath.section == 0) {
-        NSDictionary *item = self.fileList[indexPath.row];
-        [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_record_download", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self downloadFile:item]; }]];
-        [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_record_delete", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            [self confirmDeleteWithMessage:NSLocalizedString(@"rw_record_delete_warning", nil) action:^{ [self deleteDeviceFile:[item[@"fileId"] unsignedIntValue]]; }];
-        }]];
-    } else {
-        NSString *path = self.localFiles[indexPath.row];
-        [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_record_share", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
-            [self presentPopover:share source:source];
-        }]];
-        // Bundle 内的演示样例只允许使用和分享，不提供删除。
-        BOOL isBundledSample = [path hasPrefix:[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"]];
-        if (!isBundledSample) {
-            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_record_delete", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-                [self confirmDeleteWithMessage:path.lastPathComponent action:^{
-                    NSError *error = nil;
-                    if (![[NSFileManager defaultManager] removeItemAtPath:path error:&error]) self.resultLabel.text = error.localizedDescription;
-                    [self reloadLocalFiles];
-                }];
-            }]];
-        }
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_record_cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
-    [self presentPopover:sheet source:source];
-}
-
-- (void)presentPopover:(UIViewController *)controller source:(UIView *)source {
-    controller.popoverPresentationController.sourceView = source ?: self.view;
-    controller.popoverPresentationController.sourceRect = (source ?: self.view).bounds;
-    [self presentViewController:controller animated:YES completion:nil];
-}
-
-- (void)confirmDeleteWithMessage:(NSString *)message action:(void (^)(void))action {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedString(@"rw_record_confirm", nil) message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_record_cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"rw_record_confirm", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction *item) { action(); }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
 @end

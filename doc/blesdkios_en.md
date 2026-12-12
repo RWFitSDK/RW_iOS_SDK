@@ -31,28 +31,12 @@ This document applies only to RW company Bluetooth devices.
 
 To develop with the RW BLE iOS SDK, Xcode must be installed.
 
-**Step 2: Manually add dependencies**
+**Step 2: Add the SDK**
 
-Choose exactly one SDK variant based on the OTA features you need. All variants use the filename `DHBleSDK.xcframework`; obtain the file for your selected variant and do not link multiple variants together:
-
-| Variant | Scenario | Additional dependencies |
-| ------- | -------- | ----------------------- |
-| basic | No Nordic OTA | No additional OTA dependencies |
-| nordic | Requires Nordic platform OTA | `iOSMcuManagerLibrary` |
-
-Manually add `DHBleSDK.xcframework` to your project. Xcode automatically selects the appropriate physical-device or simulator variant. The SDK is static, so set it to `Do Not Embed` under the target's `Frameworks, Libraries, and Embedded Content` section.
-
-
-**nordic:** In Xcode, choose `File → Add Package Dependencies…` and add:
-
-```text
-https://github.com/nordicsemi/IOS-nRF-Connect-Device-Manager
-```
-
-Select `Exact Version`: `1.14.7`, then add the `iOSMcuManagerLibrary` product to your app target. Swift Package Manager resolves transitive dependencies such as `SwiftCBOR` and `ZIPFoundation` automatically. Do not add duplicate binary copies of these libraries.
+Add `DHBleSDK.xcframework` to your project. Xcode automatically selects the appropriate build for a physical device or the simulator. The SDK is a static library, so set it to `Do Not Embed` under the target's `Frameworks, Libraries, and Embedded Content` section.
 
 > [!TIP]
-> The basic SDK itself does not require ZIPFoundation. If you retain the Demo's log compression and sharing feature, add ZIPFoundation for that feature. Nordic variants can reuse the same dependency.
+> Keep the Demo's ZIPFoundation dependency if your app uses its log compression and sharing feature.
 
 ![addlibpng](./Image/6314538e-82b5-4ccc-9103-724ab4b67647.png)
 
@@ -2501,11 +2485,6 @@ Method Description:
 
 `+(void)ringOtaWithFileData:(NSData *)fileData block:(void(^)(int code, CGFloat progress, id data))block`
 
-> [!TIP]
-> **Firmware file:** For Nordic devices, read the complete ZIP firmware package into `NSData` and pass it directly, without extracting it. For other platforms, pass the corresponding firmware file data.
->
-> **SDK selection:** Nordic OTA requires the `nordic` variant and its dependencies. See “Step 2: Manually add dependencies” for dependency configuration.
-
 Parameter Description:
 
 | Parameter | Type   | Description        |
@@ -3179,6 +3158,10 @@ Read the sample rate (to verify a change, call after the set succeeds):
 
 ## SDK Revision History
 
+**V2.0.0_261212** (2026.12.12)
+
+- Simplified OTA integration: `DHBleSDK.xcframework` now supports OTA updates without additional dependencies.
+
 **V2.0.0_261130** (2026.11.30)
 
 - Added RRI collection and history retrieval on devices with `isSupportSensorRawRRI`. RRI values in `rriDataList` are in milliseconds.
@@ -3222,7 +3205,7 @@ Read the sample rate (to verify a change, call after the set succeeds):
 
 - Added charging status to scan results: `DHPeripheralModel.batteryStatus` (3.1.1)
 - Added custom vibration control interface `controlVibration` (3.2.1.31); added `isSupportVibrationControl` to the function configuration table
-- Added Nordic platform OTA support: pass ZIP firmware package data to `ringOtaWithFileData` (3.2.3.2)
+- Expanded OTA update support to more devices (3.2.3.2).
 
 **V2.0.0_260922** (2026.09.22)
 
