@@ -3158,6 +3158,10 @@ Read the sample rate (to verify a change, call after the set succeeds):
 
 ## SDK Revision History
 
+**V2.0.0_261215** (2026.12.15)
+
+- Added support for new device models.
+
 **V2.0.0_261212** (2026.12.12)
 
 - Simplified OTA integration: `DHBleSDK.xcframework` now supports OTA updates without additional dependencies.

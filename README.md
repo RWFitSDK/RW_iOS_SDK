@@ -11,7 +11,7 @@ RWFit iOS BLE SDK — Bluetooth communication SDK for smart ring/band devices.
 
 ## SDK 集成 / Integration
 
-**RW_SDK_V2_261212** · [DHBleSDK.xcframework](Frameworks/DHBleSDK.xcframework)
+**RW_SDK_V2_261215** · [DHBleSDK.xcframework](Frameworks/DHBleSDK.xcframework)
 
 将 `DHBleSDK.xcframework` 添加到工程，设置为 **Do Not Embed**。同一份库支持真机和模拟器，OTA 升级无需额外依赖。
 
